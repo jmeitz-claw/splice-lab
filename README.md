@@ -1,28 +1,40 @@
-# SpliceLab (`splice-lab`) v1.0.0
+# SpliceLab (splice-lab)
 
-**Offline Multi-Agent Neural Splicing Workbench** — zero-dependency, pure Python 3.9+ stdlib toolkit and MCP server for inspecting, pre-flight validating, executing, and autonomously Pareto-optimizing offline weight, layer, and LoRA splices on binary `.safetensors` checkpoints.
+**SpliceLab combines AI model files, layers, or LoRA adapters on your computer and checks that the pieces are compatible before and after merging.**
+
+The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/sxjmqq)** for $49, one-time.
+
+Python 3.9 or newer. Uses only the Python standard library.
+
+## Quick start
+
+Run these commands in a cloned copy of this repository (`git clone https://github.com/jmeitz-claw/splice-lab.git && cd splice-lab`) or in the extracted Gumroad download. Requires Python 3.9 or newer.
+
+```bash
+pip install --no-deps .
+splice-lab demo
+```
+
+Creates small sample model files, merges them, compares merge recipes, and previews a mergekit export.
+
+![SpliceLab terminal demo](assets/splice-lab-terminal-demo.gif)
+
+## Benchmark at a glance
+
+Inspected public Hugging Face tiny-random Llama and GPT-2 checkpoints in under 0.31 ms on average. All 9 clean benchmark merges passed validation. On 24 labeled compatibility cases, including 18 planted failures, all 24 matched the expected result. Compatibility checks do not establish how well a merged model performs on real tasks. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
 
 ## Why SpliceLab?
 
-- **Zero dependencies (pure Python 3.9+ stdlib):** Inspect multi-GB `.safetensors` headers in sub-millisecond time and run small/medium splices without PyTorch or NumPy.
+- **Zero dependencies (pure Python 3.9+ stdlib):** Inspect `.safetensors` headers without loading the weights and run small/medium splices without PyTorch or NumPy.
 - **Exact binary `.safetensors` I/O:** Supports `F32`, `F16`, `BF16` (exact IEEE-754 round-to-nearest-even bit conversion), `I32`, `I64`, and `U8` with strict header/offset validation (exits `2` on truncated, overlapping, out-of-bounds, misaligned, or malformed files).
 - **Pre-flight & Post-flight Compatibility Critic (`SL001`–`SL008`):** Catches shape mismatches, missing keys, vocab drift, dtype truncation, `NaN`/`Inf`, L2 norm blowups/collapses, LoRA rank/module mismatches, and recipe/path-traversal escapes before burning compute.
 - **7 Splicing Algorithms:** `linear`, `slerp` (with collinear zero-NaN fallback), `task_arithmetic`, `ties`, `dare_linear`, `dare_ties` (deterministic per-tensor seeding), `passthrough` (Frankenmerge layer remapping), and `lora` adapter merging with alpha/rank scaling.
 - **4-Agent Autonomous Optimization Loop:** Proposer → Tensor Critic → Splice Evaluator (built-in probe or external `--eval-cmd`) → Pareto Prioritizer, with recipe SHA-256 deduplication, cooldown, and budget caps.
 - **Ready for CI & Coding Agents:** Exports `mergekit` YAML, starter Ollama `Modelfile`, idempotent PR comment Markdown (`<!-- splice-lab-gate -->`), valid SARIF 2.1.0, fork-safe GitHub Actions workflow, and a 6-tool stdio MCP server (`splice-lab-mcp`).
 
-## Quick Start
+## Merge your own models
 
 ```bash
-# Install from source (GitHub clone or extracted release zip)
-pip install --no-deps .
-
-# Or install the wheel included in the release zip
-pip install wheels/splice_lab-1.0.0-py3-none-any.whl
-
-# Run the self-contained offline demo
-splice-lab demo
-
 # Fast header-only inspection of any .safetensors checkpoint
 splice-lab inspect model.safetensors
 
@@ -49,6 +61,11 @@ splice-lab optimize --donors donor_a.safetensors donor_b.safetensors --base base
 splice-lab export-recipe ./swarm_out/best_recipe.json --format mergekit -o mergekit.yml
 splice-lab export-recipe ./swarm_out/best_recipe.json --format ollama --model-name hybrid-coder -o Modelfile
 ```
+
+Replace the example filenames with your own checkpoint and recipe files.
+
+
+To install from the Gumroad download instead of a clone, run `pip install wheels/splice_lab-1.0.0-py3-none-any.whl` in the extracted folder.
 
 ## Sharded Checkpoints, Streaming & Receipts
 
@@ -83,3 +100,28 @@ Drop `mcp-configs/cursor.mcp.json` or `mcp-configs/claude-code.mcp.json` into yo
 | `SL008` | Invalid recipe parameters, out-of-range layer slices, or path traversal / symlink escape |
 
 See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for real-world HuggingFace `.safetensors` benchmark results.
+
+## Related tools
+
+| Tool | What it does |
+| --- | --- |
+| [EvalDiff](https://github.com/jmeitz-claw/eval-diff) | Compare agent behavior before and after a model or prompt change. [Store page](https://meitzcraft7.gumroad.com/l/sazloi). |
+| [TraceReplay](https://github.com/jmeitz-claw/trace-replay) | Replay recorded agent runs offline and compare behavior. [Store page](https://meitzcraft7.gumroad.com/l/pqxldu). |
+| [ToolGate](https://github.com/jmeitz-claw/tool-gate) | Enforce permissions, spending limits, and secret redaction during tool calls. [Store page](https://meitzcraft7.gumroad.com/l/dgshdi). |
+
+<details>
+<summary>More tools from the same developer</summary>
+
+- [Local-First Hypothesis Swarm](https://github.com/jmeitz-claw/hypothesis-swarm-obsidian): Research ideas locally and save ranked evidence for Obsidian. [Store page](https://meitzcraft7.gumroad.com/l/zsbrgn).
+- [Agent CI Suite v2](https://github.com/jmeitz-claw/agent-ci): Run MCP tool, replay, and loop checks together on each pull request. [Store page](https://meitzcraft7.gumroad.com/l/fbftpk).
+- [PerfBisect](https://github.com/jmeitz-claw/perf-bisect): Find the commit that made code slower. [Store page](https://meitzcraft7.gumroad.com/l/twbzdv).
+- [MCPLock](https://github.com/jmeitz-claw/mcp-lock): Detect changed or suspicious tools used by AI agents. [Store page](https://meitzcraft7.gumroad.com/l/mjtrsw).
+- [LoopLedger](https://github.com/jmeitz-claw/loop-ledger): Find repeated work and wasted tokens in agent runs. [Store page](https://meitzcraft7.gumroad.com/l/kjlksu).
+- [MergeLease](https://github.com/jmeitz-claw/merge-lease): Coordinate parallel coding agents across Git worktrees. [Store page](https://meitzcraft7.gumroad.com/l/kzzui).
+- [ContextShield](https://github.com/jmeitz-claw/context-shield): Remove hidden instructions and secrets from text before an agent reads it. [Store page](https://meitzcraft7.gumroad.com/l/ykcrdj).
+
+</details>
+
+## License
+
+MIT License. You may use, modify, and redistribute SpliceLab under the MIT terms in [LICENSE](LICENSE).
