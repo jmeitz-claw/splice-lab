@@ -8,16 +8,28 @@ Python 3.9 or newer. Uses only the Python standard library.
 
 ## Quick start
 
-Run these commands in a cloned copy of this repository (`git clone https://github.com/jmeitz-claw/splice-lab.git && cd splice-lab`) or in the extracted Gumroad download. Requires Python 3.9 or newer.
+Run these commands in any folder. Requires Python 3.9 or newer.
 
 ```bash
-pip install --no-deps .
+pip install splice-lab
 splice-lab demo
 ```
 
 Creates small sample model files, merges them, compares merge recipes, and previews a mergekit export.
 
 ![SpliceLab terminal demo](assets/splice-lab-terminal-demo.gif)
+
+## Install from GitHub
+
+Alternatively, install from source:
+
+```bash
+git clone https://github.com/jmeitz-claw/splice-lab.git
+cd splice-lab
+pip install --no-deps .
+```
+
+You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 

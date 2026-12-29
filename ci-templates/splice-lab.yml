@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install SpliceLab
-        run: pip install .
+        run: pip install splice-lab
 
       - name: Run pre-flight compatibility & safety critic
         run: |

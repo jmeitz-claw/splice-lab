@@ -1,24 +1,68 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = [
+    "setuptools>=77.0",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "splice-lab"
 version = "1.0.0"
 description = "Offline multi-agent neural splicing workbench for .safetensors weight, layer, and LoRA merging"
-readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 authors = [
-  { name = "Jon Meitz" }
+    { name = "Jon Meitz" },
 ]
-keywords = ["safetensors", "model-merging", "neural-splicing", "slerp", "ties", "dare", "lora", "mcp"]
-dependencies = []
+keywords = [
+    "safetensors",
+    "model-merging",
+    "neural-splicing",
+    "slerp",
+    "ties",
+    "dare",
+    "lora",
+    "mcp",
+]
+dependencies = [
+]
+license-files = [
+    "LICENSE",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.readme]
+file = "README.md"
+content-type = "text/markdown"
 
 [project.scripts]
 splice-lab = "splice_lab.cli:main"
 splice-lab-mcp = "splice_lab.mcp_server:main"
 
+[project.urls]
+Homepage = "https://github.com/jmeitz-claw/splice-lab"
+Repository = "https://github.com/jmeitz-claw/splice-lab"
+Source = "https://github.com/jmeitz-claw/splice-lab"
+Issues = "https://github.com/jmeitz-claw/splice-lab/issues"
+Changelog = "https://github.com/jmeitz-claw/splice-lab/blob/main/CHANGELOG.md"
+Gumroad = "https://meitzcraft7.gumroad.com/l/sxjmqq"
+
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["splice_lab*"]
+where = [
+    ".",
+]
+include = [
+    "splice_lab*",
+]
