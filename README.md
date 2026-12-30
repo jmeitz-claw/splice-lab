@@ -88,7 +88,7 @@ splice-lab export-recipe splice-recipe.json --format ollama --model-name hybrid-
 Replace the example filenames with your own checkpoint and recipe files.
 
 
-To install from the Gumroad download instead of a clone, run `pip install wheels/splice_lab-1.0.0-py3-none-any.whl` in the extracted folder.
+To install from the Gumroad download instead of a clone, run `pip install wheels/splice_lab-<version>-py3-none-any.whl` in the extracted folder.
 
 ## Sharded Checkpoints, Streaming & Receipts
 
