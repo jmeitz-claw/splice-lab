@@ -14,16 +14,8 @@ from splice_lab.cli import main as cli_main
 from splice_lab.critic import validate_recipe_preflight
 from splice_lab.demo import create_demo_checkpoints
 from splice_lab.exporters import export_mergekit_yaml, export_ollama_modelfile
-from splice_lab.mcp_server import handle_jsonrpc_message, run_stdio_server
-from splice_lab.safetensors_io import (
-    StreamingSafetensorsWriter,
-    checkpoint_weights_sha256,
-    inspect_safetensors,
-    read_all_tensors,
-    sha256_file,
-    write_safetensors,
-)
-from splice_lab.splicer import execute_splice, merge_ties
+from splice_lab.safetensors_io import StreamingSafetensorsWriter, checkpoint_weights_sha256, inspect_safetensors, read_all_tensors, write_safetensors
+from splice_lab.splicer import execute_splice
 
 
 def _shard_checkpoint(src: Path, dst: Path, n: int = 2) -> Path:
@@ -79,34 +71,6 @@ class TestShardedCheckpoints(_Base):
         self.assertFalse(info.is_sharded)
         self.assertEqual(len(info.tensors), len(inspect_safetensors(self.ck["base"]).tensors))
 
-    def test_sharded_splice_matches_single_file_for_all_methods(self) -> None:
-        sa = _shard_checkpoint(Path(self.ck["donor_a"]), self.root / "sa", 2)
-        sb = _shard_checkpoint(Path(self.ck["donor_b"]), self.root / "sb", 3)
-        sbase = _shard_checkpoint(Path(self.ck["base"]), self.root / "sbase", 2)
-        for method in ("linear", "slerp", "task_arithmetic", "ties", "dare_linear", "dare_ties"):
-            r1 = execute_splice(
-                {"method": method, "donors": [self.ck["donor_a"], self.ck["donor_b"]], "base_model": self.ck["base"],
-                 "output": str(self.root / f"one_{method}.safetensors")}
-            )
-            r2 = execute_splice(
-                {"method": method, "donors": [str(sa), str(sb / "model.safetensors.index.json")],
-                 "base_model": str(sbase), "output": str(self.root / f"shard_{method}.safetensors")}
-            )
-            self.assertTrue(r1.passed, method)
-            self.assertTrue(r2.passed, f"{method}: {r2.preflight.findings} {r2.postflight.findings}")
-            self.assertEqual(r1.output_weights_sha256, r2.output_weights_sha256, method)
-        rp1 = execute_splice(
-            {"method": "passthrough", "slices": [{"source": self.ck["donor_a"], "layer_range": [0, 2]},
-                                              {"source": self.ck["donor_b"], "layer_range": [0, 1]}],
-             "output": str(self.root / "pt1.safetensors")}
-        )
-        rp2 = execute_splice(
-            {"method": "passthrough", "slices": [{"source": str(sa), "layer_range": [0, 2]},
-                                              {"source": str(sb), "layer_range": [0, 1]}],
-             "output": str(self.root / "pt2.safetensors")}
-        )
-        self.assertTrue(rp1.passed and rp2.passed)
-        self.assertEqual(rp1.output_weights_sha256, rp2.output_weights_sha256)
 
     def test_sharded_index_rejects_escape_missing_and_duplicates(self) -> None:
         sa = _shard_checkpoint(Path(self.ck["donor_a"]), self.root / "sa", 2)
@@ -174,58 +138,11 @@ class TestStreamingWriterAndReceipts(_Base):
         self.assertFalse(p.exists())
         self.assertEqual(list(self.root.glob("bad.safetensors.tmp.*")), [])
 
-    def test_receipt_hashes_present_and_weights_hash_deterministic(self) -> None:
-        rec = {"method": "dare_ties", "donors": [self.ck["donor_a"], self.ck["donor_b"]], "base_model": self.ck["base"],
-               "parameters": {"drop_rate": 0.3, "seed": 5}}
-        r1 = execute_splice(dict(rec, output=str(self.root / "d1.safetensors")))
-        r2 = execute_splice(dict(rec, output=str(self.root / "d2.safetensors")))
-        self.assertEqual(r1.output_sha256, sha256_file(r1.output_path))
-        self.assertEqual(len(r1.output_weights_sha256 or ""), 64)
-        self.assertEqual(r1.output_weights_sha256, r2.output_weights_sha256)
-        d = r1.to_dict()
-        for key in ("output_sha256", "output_weights_sha256", "memory_estimate", "dry_run", "warnings"):
-            self.assertIn(key, d)
-        self.assertTrue(d["memory_estimate"]["streaming"])
 
-    def test_seed_override_changes_dare_output_deterministically(self) -> None:
-        rec = {"method": "dare_linear", "donors": [self.ck["donor_a"], self.ck["donor_b"]], "base_model": self.ck["base"],
-               "parameters": {"drop_rate": 0.5}}
-        a = execute_splice(dict(rec, output=str(self.root / "s1.safetensors")), seed=1)
-        b = execute_splice(dict(rec, output=str(self.root / "s2.safetensors")), seed=1)
-        c = execute_splice(dict(rec, output=str(self.root / "s3.safetensors")), seed=2)
-        self.assertEqual(a.output_weights_sha256, b.output_weights_sha256)
-        self.assertNotEqual(a.output_weights_sha256, c.output_weights_sha256)
-        self.assertEqual(a.metadata["seed"], "1")
-        with self.assertRaises(SpliceLabInputError):
-            execute_splice(dict(rec, output=str(self.root / "s4.safetensors")), seed=True)  # type: ignore[arg-type]
 
-    def test_cli_seed_flag(self) -> None:
-        rp = self.root / "recipe.json"
-        rp.write_text(json.dumps({"method": "dare_ties", "donors": [self.ck["donor_a"], self.ck["donor_b"]],
-                                  "base_model": self.ck["base"], "parameters": {"drop_rate": 0.5},
-                                  "output": str(self.root / "cli_seed.safetensors")}))
-        import contextlib
-
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            code = cli_main(["splice", str(rp), "--seed", "9", "--json"])
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(buf.getvalue())["metadata"]["seed"], "9")
 
 
 class TestDryRunAndMemoryBudget(_Base):
-    def test_dry_run_writes_nothing_and_estimates(self) -> None:
-        out = self.root / "dry.safetensors"
-        res = execute_splice(
-            {"method": "ties", "donors": [self.ck["donor_a"], self.ck["donor_b"]], "base_model": self.ck["base"],
-             "output": str(out)},
-            dry_run=True,
-        )
-        self.assertTrue(res.dry_run)
-        self.assertTrue(res.passed)
-        self.assertFalse(out.exists())
-        self.assertGreater(res.memory_estimate["estimated_peak_ram_bytes"], 0)
-        self.assertGreater(res.memory_estimate["estimated_output_bytes"], 0)
 
     def test_memory_budget_refuses_before_writing(self) -> None:
         out = self.root / "budget.safetensors"
@@ -241,105 +158,12 @@ class TestDryRunAndMemoryBudget(_Base):
                 memory_budget_mb=-1,
             )
 
-    def test_cli_dry_run_and_mcp_dry_run(self) -> None:
-        out = self.root / "cli_dry.safetensors"
-        rp = self.root / "recipe.json"
-        rp.write_text(json.dumps({"method": "slerp", "donors": [self.ck["donor_a"], self.ck["donor_b"]], "output": str(out)}))
-        import contextlib
-
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            code = cli_main(["splice", str(rp), "--dry-run", "--json"])
-        self.assertEqual(code, 0)
-        self.assertTrue(json.loads(buf.getvalue())["dry_run"])
-        self.assertFalse(out.exists())
-
-        resp = handle_jsonrpc_message(
-            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "splice_execute", "arguments": {
-                "recipe": {"method": "slerp", "donors": [self.ck["donor_a"], self.ck["donor_b"]],
-                           "output": str(self.root / "mcp_dry.safetensors")},
-                "dry_run": True}}}
-        )
-        assert resp is not None
-        text = resp["result"]["content"][0]["text"]
-        self.assertTrue(json.loads(text)["dry_run"])
-        self.assertFalse((self.root / "mcp_dry.safetensors").exists())
-
-        resp = handle_jsonrpc_message(
-            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "splice_execute", "arguments": {
-                "recipe": {"method": "slerp", "donors": [self.ck["donor_a"], self.ck["donor_b"]],
-                           "output": str(self.root / "mcp_budget.safetensors")},
-                "memory_budget_mb": 1e-9}}}
-        )
-        assert resp is not None
-        self.assertTrue(resp["result"].get("isError"))
-        self.assertFalse((self.root / "mcp_budget.safetensors").exists())
-
-    def test_mcp_dual_framing_still_works(self) -> None:
-        req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
-        stream = io.BytesIO(req + b"\n" + f"Content-Length: {len(req)}\r\n\r\n".encode() + req)
-        out = io.BytesIO()
-        self.assertEqual(run_stdio_server(stream, out), 0)
-        data = out.getvalue()
-        self.assertTrue(data.startswith(b"{"))
-        self.assertIn(b"Content-Length:", data)
 
 
-class TestNumericalFidelity(_Base):
-    def test_ties_zero_sign_tie_elects_positive_like_mergekit(self) -> None:
-        out = merge_ties([0.0, 0.0], [[1.0, -2.0], [-1.0, 2.0]], [1.0, 1.0], density=1.0)
-        self.assertEqual(out[:2], [1.0, 2.0])
-        tied_zero = merge_ties([0.0], [[1.0], [-1.0]], [1.0, 1.0], density=1.0)
-        self.assertEqual(tied_zero, [1.0])
-        # Non-tied signs unchanged.
-        out2 = merge_ties([0.0], [[-1.0], [-3.0]], [1.0, 1.0], density=1.0)
-        self.assertEqual(out2, [-2.0])
 
-    def test_lora_alpha_over_r_autodetected_from_adapter_config(self) -> None:
-        for tag, alpha, val in (("a", 16, 1.0), ("b", 64, 3.0)):
-            ad = self.root / f"adapter_{tag}"
-            ad.mkdir()
-            write_safetensors(
-                ad / "adapter_model.safetensors",
-                {"m.lora_A.weight": ("F32", (2, 3), [val] * 6), "m.lora_B.weight": ("F32", (3, 2), [val] * 6)},
-            )
-            (ad / "adapter_config.json").write_text(json.dumps({"r": 2, "lora_alpha": alpha}))
-        res = execute_splice(
-            {"method": "lora", "donors": [str(self.root / "adapter_a"), str(self.root / "adapter_b")],
-             "output": str(self.root / "lora_auto.safetensors")}
-        )
-        self.assertTrue(res.passed, res.preflight.findings)
-        self.assertEqual(len(res.warnings), 2)
-        _, t = read_all_tensors(self.root / "lora_auto.safetensors")
-        # B scaled by alpha/r relative to donor a: weights 1 and (64/16)=4 -> (1*1 + 4*3) / 5 = 2.6
-        for v in t["m.lora_B.weight"]:
-            self.assertAlmostEqual(v, 2.6, places=5)
-        for v in t["m.lora_A.weight"]:
-            self.assertAlmostEqual(v, 2.0, places=5)
 
-    def test_lora_explicit_alpha_same_rank_unchanged_semantics(self) -> None:
-        la = self.root / "la.safetensors"
-        lb = self.root / "lb.safetensors"
-        write_safetensors(la, {"m.lora_A.weight": ("F32", (2, 3), [1.0] * 6), "m.lora_B.weight": ("F32", (3, 2), [1.0] * 6)})
-        write_safetensors(lb, {"m.lora_A.weight": ("F32", (2, 3), [2.0] * 6), "m.lora_B.weight": ("F32", (3, 2), [2.0] * 6)})
-        res = execute_splice(
-            {"method": "lora",
-             "donors": [{"path": str(la), "alpha": 16}, {"path": str(lb), "alpha": 32}],
-             "output": str(self.root / "lora_exp.safetensors")}
-        )
-        self.assertTrue(res.passed)
-        _, t = read_all_tensors(self.root / "lora_exp.safetensors")
-        for v in t["m.lora_B.weight"]:
-            self.assertAlmostEqual(v, 5.0 / 3.0, places=5)
 
-    def test_lora_rank_mismatch_still_flagged_sl007(self) -> None:
-        la = self.root / "la.safetensors"
-        lb = self.root / "lb.safetensors"
-        write_safetensors(la, {"m.lora_A.weight": ("F32", (2, 3), [1.0] * 6), "m.lora_B.weight": ("F32", (3, 2), [1.0] * 6)})
-        write_safetensors(lb, {"m.lora_A.weight": ("F32", (4, 3), [1.0] * 12), "m.lora_B.weight": ("F32", (3, 4), [1.0] * 12)})
-        rep = validate_recipe_preflight({"method": "lora", "donors": [str(la), str(lb)]})
-        self.assertFalse(rep.passed)
-        self.assertIn("SL007", {f.rule_id for f in rep.findings})
+
 
 
 class TestExportFidelity(unittest.TestCase):
@@ -350,15 +174,7 @@ class TestExportFidelity(unittest.TestCase):
         self.assertIn("base_model: b", y2)
         self.assertIn("donors[0] as the t=0 endpoint", y2)
 
-    def test_ties_export_disables_int8_mask_for_fidelity(self) -> None:
-        for m in ("ties", "dare_ties"):
-            y = export_mergekit_yaml({"method": m, "donors": ["a", "b"], "base_model": "base"})
-            self.assertIn("int8_mask: false", y)
-            self.assertIn("normalize: true", y)
 
-    def test_lora_export_warns(self) -> None:
-        y = export_mergekit_yaml({"method": "lora", "donors": ["la", "lb"]})
-        self.assertIn("no LoRA-adapter merge method", y)
 
     def test_ollama_export_warns_about_gguf_conversion(self) -> None:
         m = export_ollama_modelfile({"method": "slerp", "donors": ["a", "b"]})

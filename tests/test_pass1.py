@@ -1,5 +1,4 @@
 """Pass 1 regression tests: hostile headers, atomic publish on post-flight failure, verify, per-tensor hashes."""
-import json
 import math
 import os
 import shutil
@@ -17,7 +16,6 @@ from splice_lab.safetensors_io import (
     write_safetensors,
 )
 from splice_lab.splicer import execute_splice
-from splice_lab.verify import verify_splice
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -118,54 +116,10 @@ class AtomicPublishTests(Fixture):
             self.assertAlmostEqual(float(got), exp, places=5)
 
 
-class VerifyTests(Fixture):
-    def test_linear_merge_verifies(self):
-        out = self.d / "m.safetensors"
-        rec = self.recipe([self.a, self.b], out, weights=(0.3, 0.7))
-        self.assertTrue(execute_splice(rec).passed)
-        v = verify_splice(rec)
-        self.assertTrue(v["ok"], v)
-        self.assertEqual(v["tensors_checked"], 2)
-        self.assertTrue(v["declared_recipe_matches"])
 
-    def test_parent_copy_is_caught(self):
-        out = self.d / "m.safetensors"
-        rec = self.recipe([self.a, self.b], out)
-        self.assertTrue(execute_splice(rec).passed)
-        shutil.copy(self.a, out)  # a "merge" that silently produced one parent
-        v = verify_splice(rec)
-        self.assertFalse(v["ok"])
-        self.assertTrue(v["parent_copy_suspected"])
-        self.assertEqual(v["mismatch_count"], 2)
-        rp = self.d / "r.json"
-        rp.write_text(json.dumps(rec))
-        r = _cli("verify", rp, "--json")
-        self.assertEqual(r.returncode, 1)
 
-    def test_tampered_single_value_is_caught(self):
-        out = self.d / "m.safetensors"
-        rec = self.recipe([self.a, self.b], out)
-        execute_splice(rec)
-        info, vals = read_all_tensors(out)
-        vals["w"][2] = float(vals["w"][2]) + 0.25
-        write_safetensors(out, {k: (info.tensors[k].dtype, info.tensors[k].shape, vals[k]) for k in vals},
-                          metadata=info.metadata)
-        v = verify_splice(rec)
-        self.assertFalse(v["ok"])
-        self.assertEqual(v["mismatches"][0]["tensor"], "w")
 
-    def test_identical_parents_not_flagged_as_parent_copy(self):
-        out = self.d / "same.safetensors"
-        rec = self.recipe([self.a, self.a], out)
-        self.assertTrue(execute_splice(rec).passed)
-        v = verify_splice(rec)
-        self.assertTrue(v["ok"], v)
-        self.assertFalse(v["parent_copy_suspected"])
 
-    def test_missing_output_is_input_error(self):
-        rec = self.recipe([self.a, self.b], self.d / "nope.safetensors")
-        with self.assertRaises(Exception):
-            verify_splice(rec)
 
 
 class TensorHashTests(Fixture):

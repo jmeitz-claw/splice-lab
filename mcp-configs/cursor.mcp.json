@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "splice-lab": {
-      "command": "splice-lab-mcp",
-      "args": []
-    }
-  }
-}

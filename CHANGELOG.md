@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.0.1 - robustness round 1 (released 2026-12-30)
+## [1.1.0] - 2026-12-30
+
+### Changed
+- **Lite edition.** From 1.1.0 the free release is SpliceLab Lite: `inspect`, `validate` and `splice` with `linear`, `slerp`, `task_arithmetic` and `passthrough`, dry-run, `--memory-budget-mb`, `--json`/`--out-json`, `export-recipe`, `init` (starter recipe) and `demo`.
+- **Moved to SpliceLab Pro:** `ties`, `dare_linear`, `dare_ties` and `lora` merging, `verify`, `optimize`, the MCP server (`mcp`, `splice-lab-mcp`), and PR-comment Markdown, SARIF and step-summary output (`--out-md`, `--out-sarif`, `--write-step-summary`). Pro command names and options print a one-line note with the Pro link and exit 2. A recipe using a Pro method fails pre-flight (`SL008`) with the Pro link.
+- `demo` runs inspection, a SLERP splice and a mergekit export preview; it no longer runs the optimization loop or creates LoRA adapter samples. `init` no longer writes `.cursor/mcp.json`.
+- Version 1.0.1 remains available unchanged on PyPI and GitHub.
+
+## 1.0.1 - robustness round 1 (unreleased)
 
 - Stale staging cleanup: staging files carry the writer pid plus a process start-time marker; leftovers from killed writers are removed, live writers are never touched.
 - Safetensors contiguity (SL009): holes between tensors and trailing bytes after the last tensor are rejected; zero-size tensors remain valid.

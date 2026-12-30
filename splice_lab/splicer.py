@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import array
 import hashlib
 import os
 import sys
 import uuid
 import json
 import math
-import random
 import re
 import time
 from dataclasses import dataclass, field
@@ -170,80 +168,12 @@ def merge_task_arithmetic(
     return out
 
 
-def _trim_delta(delta: Sequence[float], density: float) -> List[float]:
-    n = len(delta)
-    if n == 0 or density >= 1.0:
-        return TensorValues("d", (float(x) for x in delta))
-    k = max(1, int(math.ceil(n * density)))
-    mags = sorted((abs(float(x)) for x in delta), reverse=True)
-    threshold = mags[min(k - 1, n - 1)]
-    return TensorValues("d", (float(x) if abs(float(x)) >= threshold else 0.0 for x in delta))
 
 
-def merge_ties(
-    base: Sequence[float],
-    donors: Sequence[Sequence[float]],
-    weights: Sequence[float],
-    density: float = 0.5,
-) -> List[float]:
-    """TIES-Merging: Trim top-k% magnitude deltas, Elect majority sign, Disjoint mean."""
-    n = len(base)
-    trimmed: List[List[float]] = []
-    for donor in donors:
-        delta = TensorValues("d", (float(donor[i]) - float(base[i]) for i in range(n)))
-        trimmed.append(_trim_delta(delta, density))
-
-    out = TensorValues("d", (float(base[i]) for i in range(n)))
-    for i in range(n):
-        signed_sum = 0.0
-        for tvec, w in zip(trimmed, weights):
-            signed_sum += float(w) * tvec[i]
-        # Sign election matches mergekit: a zero (tied) signed sum elects +1.
-        elected = 1.0 if signed_sum >= 0.0 else -1.0
-        agg = 0.0
-        w_sum = 0.0
-        for tvec, w in zip(trimmed, weights):
-            val = tvec[i]
-            if val != 0.0 and ((val > 0.0 and elected > 0.0) or (val < 0.0 and elected < 0.0)):
-                agg += float(w) * val
-                w_sum += float(w)
-        if w_sum > 0.0:
-            out[i] += agg / w_sum
-    return out
 
 
-def _dare_drop_and_rescale(delta: Sequence[float], drop_rate: float, rng: random.Random) -> List[float]:
-    if drop_rate <= 0.0:
-        return TensorValues("d", (float(x) for x in delta))
-    scale = 1.0 / (1.0 - drop_rate)
-    return TensorValues("d", (0.0 if rng.random() < drop_rate else float(x) * scale for x in delta))
 
 
-def merge_dare(
-    base: Sequence[float],
-    donors: Sequence[Sequence[float]],
-    weights: Sequence[float],
-    *,
-    drop_rate: float = 0.2,
-    use_ties: bool = False,
-    density: float = 0.5,
-    seed: int = 42,
-    tensor_key: str = "",
-) -> List[float]:
-    """DARE-Linear or DARE-TIES with deterministic per-tensor seeded RNG."""
-    n = len(base)
-    key_hash = int(hashlib.sha256(f"{seed}:{tensor_key}".encode("utf-8")).hexdigest()[:16], 16)
-    rng = random.Random(key_hash)
-
-    rescaled_donors: List[List[float]] = []
-    for donor in donors:
-        delta = TensorValues("d", (float(donor[i]) - float(base[i]) for i in range(n)))
-        dropped = _dare_drop_and_rescale(delta, drop_rate, rng)
-        rescaled_donors.append(TensorValues("d", (float(base[i]) + dropped[i] for i in range(n))))
-
-    if use_ties:
-        return merge_ties(base, rescaled_donors, weights, density=density)
-    return merge_task_arithmetic(base, rescaled_donors, weights)
 
 
 def _out_dtype(spec_dtype: str, override: Optional[str]) -> str:
@@ -326,142 +256,16 @@ def _plan_passthrough(
     return plan, ordered_sources
 
 
-_LORA_ALPHA_KEYS = ("lora_alpha", "alpha")
 
 
-def _alpha_from_adapter(path: Path, info: CheckpointInfo) -> Optional[float]:
-    """Discover LoRA alpha from checkpoint __metadata__ or a sibling PEFT adapter_config.json."""
-    for key in _LORA_ALPHA_KEYS:
-        raw = info.metadata.get(key)
-        if raw is not None:
-            try:
-                val = float(raw)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(val) and val > 0:
-                return val
-    cfg = (path / "adapter_config.json") if path.is_dir() else (path.parent / "adapter_config.json")
-    if cfg.is_file():
-        try:
-            obj = json.loads(cfg.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            obj = None
-        if isinstance(obj, dict) and "lora_alpha" in obj:
-            try:
-                val = float(obj["lora_alpha"])
-            except (TypeError, ValueError):
-                val = float("nan")
-            if math.isfinite(val) and val > 0:
-                return val
-    return None
 
 
-def _rank_from_adapter(path: Path, info: CheckpointInfo) -> Optional[float]:
-    raw = info.metadata.get("r", info.metadata.get("lora_rank"))
-    if raw is not None:
-        try:
-            val = float(raw)
-            if math.isfinite(val) and val > 0:
-                return val
-        except (TypeError, ValueError):
-            pass
-    cfg = (path / "adapter_config.json") if path.is_dir() else (path.parent / "adapter_config.json")
-    if cfg.is_file():
-        try:
-            obj = json.loads(cfg.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        if isinstance(obj, dict) and isinstance(obj.get("r"), (int, float)) and not isinstance(obj.get("r"), bool):
-            val = float(obj["r"])
-            if math.isfinite(val) and val > 0:
-                return val
-    return None
 
 
-def _resolve_lora_alphas(
-    donor_paths: Sequence[Path],
-    donor_infos: Sequence[CheckpointInfo],
-    donors_cfg: Sequence[Mapping[str, Any]],
-) -> Tuple[List[Optional[float]], List[str]]:
-    alphas: List[Optional[float]] = []
-    notes: List[str] = []
-    for p, info, cfg in zip(donor_paths, donor_infos, donors_cfg):
-        if "alpha" in cfg and cfg["alpha"] is not None:
-            alphas.append(float(cfg["alpha"]))
-            continue
-        found = _alpha_from_adapter(p, info)
-        if found is not None:
-            notes.append(f"LoRA alpha {found:g} for '{p.name}' auto-detected from adapter metadata/config.")
-        alphas.append(found)
-    return alphas, notes
 
 
-def _lora_rank_for(name: str, donor_infos: Sequence[CheckpointInfo]) -> float:
-    marker = ".lora_B" if ".lora_B" in name else ".lora_A"
-    mod = name.split(marker)[0]
-    for di in donor_infos:
-        r = di.lora_ranks.get(mod)
-        if r:
-            return float(r)
-    return 1.0
 
 
-def _merge_lora_tensor(
-    name: str,
-    donor_vecs: Sequence[Sequence[Union[float, int]]],
-    *,
-    recipe: Mapping[str, Any],
-    weights: Sequence[float],
-    alphas: Sequence[Optional[float]],
-    ranks: Sequence[Optional[float]],
-    donor_infos: Sequence[CheckpointInfo],
-) -> List[float]:
-    params = recipe.get("parameters", {}) or {}
-    sub_method = str(params.get("lora_method", "linear")).lower()
-    density = float(params.get("density", 0.5))
-    drop_rate = float(params.get("drop_rate", 0.2))
-    seed = int(params.get("seed", 42))
-    output_alpha = params.get("output_alpha")
-
-    eff_weights = [float(w) for w in weights]
-    is_b = ".lora_B." in name or name.endswith("lora_B")
-    if is_b and any(a is not None for a in alphas):
-        # Effective LoRA scale is alpha / r (PEFT). Fold the full scale into lora_B so the merged
-        # product B @ A carries each donor's alpha/r, including when ranks differ across adapters.
-        tensor_rank = _lora_rank_for(name, donor_infos)
-        scales: List[float] = []
-        for i in range(len(weights)):
-            r_i = float(ranks[i]) if ranks[i] else tensor_rank
-            a_i = alphas[i]
-            scales.append((float(a_i) / r_i) if (a_i is not None and r_i > 0) else 1.0)
-        if output_alpha is not None:
-            out_r = float(params.get("output_rank") or tensor_rank or 1.0)
-            out_scale = float(output_alpha) / out_r if out_r > 0 else 1.0
-        else:
-            out_scale = next(s for s, a in zip(scales, alphas) if a is not None)
-        if out_scale > 0:
-            for i in range(len(eff_weights)):
-                eff_weights[i] = float(weights[i]) * (scales[i] / out_scale)
-
-    zero_base = TensorValues("d", bytes(8 * len(donor_vecs[0])))
-    if sub_method == "ties":
-        return merge_ties(zero_base, donor_vecs, eff_weights, density=density)
-    if sub_method == "dare_linear":
-        return merge_dare(
-            zero_base, donor_vecs, eff_weights, drop_rate=drop_rate, use_ties=False, seed=seed, tensor_key=name
-        )
-    if sub_method == "dare_ties":
-        return merge_dare(
-            zero_base,
-            donor_vecs,
-            eff_weights,
-            drop_rate=drop_rate,
-            use_ties=True,
-            density=density,
-            seed=seed,
-            tensor_key=name,
-        )
-    return merge_linear(donor_vecs, eff_weights, normalize=bool(params.get("normalize", True)))
 
 
 # Approximate CPython memory cost of one boxed float plus its list slot.
@@ -836,74 +640,8 @@ def _linear_stream(infos, name, weights, normalize):
         yield out
 
 
-def _kth_largest_abs_threshold(base_ci, donor_ci, name, density):
-    """Same threshold as _trim_delta: sorted(abs(delta), reverse=True)[min(k-1, n-1)], using an
-    in-place selection on a compact float64 array of magnitudes (8 bytes/element)."""
-    n = base_ci.tensors[name].numel
-    k = max(1, int(math.ceil(n * density)))
-    mags = array.array("d")
-    for cb, cd in zip(_iter_raw_chunks(base_ci, name), _iter_raw_chunks(donor_ci, name)):
-        mags.extend([abs(float(cd[i]) - float(cb[i])) for i in range(len(cb))])
-    # rank from the top: index min(k-1, n-1) in descending order == index n-1-min(k-1, n-1) ascending
-    target = n - 1 - min(k - 1, n - 1)
-    lo, hi = 0, n - 1
-    while lo < hi:
-        pivot = mags[(lo + hi) // 2]
-        i, j = lo, hi
-        while i <= j:
-            while mags[i] < pivot:
-                i += 1
-            while mags[j] > pivot:
-                j -= 1
-            if i <= j:
-                mags[i], mags[j] = mags[j], mags[i]
-                i += 1
-                j -= 1
-        if target <= j:
-            hi = j
-        elif target >= i:
-            lo = i
-        else:
-            break
-    return mags[target]
 
 
-def _ties_stream(base_ci, infos, name, weights, density):
-    n = base_ci.tensors[name].numel
-    if n == 0:
-        return
-    thresholds = []
-    for ci in infos:
-        if density >= 1.0:
-            thresholds.append(None)
-        else:
-            thresholds.append(_kth_largest_abs_threshold(base_ci, ci, name, density))
-    streams = [_iter_raw_chunks(base_ci, name)] + [_iter_raw_chunks(ci, name) for ci in infos]
-    for chunks in zip(*streams):
-        cb = chunks[0]
-        cds = chunks[1:]
-        out = []
-        for i in range(len(cb)):
-            b = float(cb[i])
-            tv = []
-            for cd, thr in zip(cds, thresholds):
-                d = float(cd[i]) - b
-                tv.append(d if (thr is None or abs(d) >= thr) else 0.0)
-            signed_sum = 0.0
-            for t_, w in zip(tv, weights):
-                signed_sum += float(w) * t_
-            elected = 1.0 if signed_sum >= 0.0 else -1.0
-            agg = 0.0
-            w_sum = 0.0
-            for t_, w in zip(tv, weights):
-                if t_ != 0.0 and ((t_ > 0.0 and elected > 0.0) or (t_ < 0.0 and elected < 0.0)):
-                    agg += float(w) * t_
-                    w_sum += float(w)
-            o = b
-            if w_sum > 0.0:
-                o += agg / w_sum
-            out.append(o)
-        yield out
 
 def estimate_splice_memory(
     recipe: Mapping[str, Any],
@@ -954,7 +692,7 @@ def estimate_splice_memory(
     # bytes/element) for its trim threshold. Smaller tensors and other methods still decode whole
     # tensors into compact arrays.
     density = float((recipe.get("parameters", {}) or {}).get("density", 0.5) or 0.5)
-    chunked = method in ("linear", "slerp", "ties") and largest_elems >= _CHUNK_MIN_ELEMS
+    chunked = method in ("linear", "slerp") and largest_elems >= _CHUNK_MIN_ELEMS
     if chunked:
         peak = _CHUNKED_BASE_BYTES + largest_elems * 4 * 1.0
         if method == "ties" and density < 1.0:
@@ -1127,107 +865,59 @@ def execute_splice(
             donor_infos = [inspect_safetensors(p) for p in donor_paths]
             metadata["donors"] = json.dumps([p.name for p in donor_paths])
 
-            if method == "lora":
-                weights = [float(d.get("weight", 1.0)) for d in donors_cfg]
-                alphas, notes = _resolve_lora_alphas(donor_paths, donor_infos, donors_cfg)
-                warnings.extend(notes)
-                ranks = [_rank_from_adapter(p, info) for p, info in zip(donor_paths, donor_infos)]
-                ref = donor_infos[0]
-                specs = {
-                    name: (_out_dtype(spec.dtype, output_dtype_override), spec.shape)
-                    for name, spec in ref.tensors.items()
-                }
-                writer = _MeteredWriter(StreamingSafetensorsWriter(stage_p, specs, metadata=metadata), meter, budget_bytes)
-                for name in sorted(ref.tensors.keys()):
-                    spec = ref.tensors[name]
-                    donor_vecs = [read_tensor_values(di.path, name, info=di) for di in donor_infos]
-                    if spec.dtype not in FLOAT_DTYPES:
-                        writer.write_tensor(name, donor_vecs[0])
-                        continue
-                    merged = _merge_lora_tensor(
-                        name,
-                        donor_vecs,
-                        recipe=recipe,
-                        weights=weights,
-                        alphas=alphas,
-                        ranks=ranks,
-                        donor_infos=donor_infos,
-                    )
-                    writer.write_tensor(name, merged)
-            else:
-                base_info = (
-                    inspect_safetensors(_resolve_path(recipe["base_model"], base_dir_p, recipe_dir_p))
-                    if recipe.get("base_model")
-                    else None
-                )
-                weights = [float(d.get("weight", 1.0)) for d in donors_cfg]
-                ref = base_info or donor_infos[0]
-                specs = {
-                    name: (_out_dtype(spec.dtype, output_dtype_override), spec.shape)
-                    for name, spec in ref.tensors.items()
-                }
-                writer = _MeteredWriter(StreamingSafetensorsWriter(stage_p, specs, metadata=metadata), meter, budget_bytes)
-                for name in sorted(ref.tensors.keys()):
-                    spec = ref.tensors[name]
-                    if (
-                        method in ("linear", "slerp", "ties")
-                        and spec.dtype in FLOAT_DTYPES
-                        and spec.numel >= _CHUNK_MIN_ELEMS
-                        and (method != "slerp" or len(donor_infos) >= 2)
-                        and _chunked_supported(([base_info] if (method == "ties" and base_info is not None) else []) + list(donor_infos), name,
-                                               _out_dtype(spec.dtype, output_dtype_override))
-                    ):
-                        odt = _out_dtype(spec.dtype, output_dtype_override)
-                        if method == "linear":
-                            stream = _linear_stream(donor_infos, name, weights, bool(params.get("normalize", True)))
-                        elif method == "slerp":
-                            stream = _slerp_stream(donor_infos, name, float(params.get("t", 0.5)),
-                                                   float(params.get("dot_threshold", 0.9995)))
-                        else:
-                            assert base_info is not None
-                            stream = _ties_stream(base_info, donor_infos, name, weights, float(params.get("density", 0.5)))
-                        writer.write_chunks(name, stream, odt)
-                        continue
-                    donor_vecs = [read_tensor_values(di.path, name, info=di) for di in donor_infos]
-
-                    if spec.dtype not in FLOAT_DTYPES:
-                        writer.write_tensor(name, donor_vecs[0])
-                        continue
-
+            base_info = (
+                inspect_safetensors(_resolve_path(recipe["base_model"], base_dir_p, recipe_dir_p))
+                if recipe.get("base_model")
+                else None
+            )
+            weights = [float(d.get("weight", 1.0)) for d in donors_cfg]
+            ref = base_info or donor_infos[0]
+            specs = {
+                name: (_out_dtype(spec.dtype, output_dtype_override), spec.shape)
+                for name, spec in ref.tensors.items()
+            }
+            writer = _MeteredWriter(StreamingSafetensorsWriter(stage_p, specs, metadata=metadata), meter, budget_bytes)
+            for name in sorted(ref.tensors.keys()):
+                spec = ref.tensors[name]
+                if (
+                    method in ("linear", "slerp")
+                    and spec.dtype in FLOAT_DTYPES
+                    and spec.numel >= _CHUNK_MIN_ELEMS
+                    and (method != "slerp" or len(donor_infos) >= 2)
+                    and _chunked_supported(([base_info] if (method == "ties" and base_info is not None) else []) + list(donor_infos), name,
+                                           _out_dtype(spec.dtype, output_dtype_override))
+                ):
+                    odt = _out_dtype(spec.dtype, output_dtype_override)
                     if method == "linear":
-                        merged = merge_linear(donor_vecs, weights, normalize=bool(params.get("normalize", True)))
-                    elif method == "slerp":
-                        merged = merge_slerp(
-                            donor_vecs[0],
-                            donor_vecs[1],
-                            t=float(params.get("t", 0.5)),
-                            dot_threshold=float(params.get("dot_threshold", 0.9995)),
-                        )
-                    elif method == "task_arithmetic":
-                        assert base_info is not None
-                        base_vec = read_tensor_values(base_info.path, name, info=base_info)
-                        merged = merge_task_arithmetic(base_vec, donor_vecs, weights)
-                    elif method == "ties":
-                        assert base_info is not None
-                        base_vec = read_tensor_values(base_info.path, name, info=base_info)
-                        merged = merge_ties(base_vec, donor_vecs, weights, density=float(params.get("density", 0.5)))
-                    elif method in ("dare_linear", "dare_ties"):
-                        assert base_info is not None
-                        base_vec = read_tensor_values(base_info.path, name, info=base_info)
-                        merged = merge_dare(
-                            base_vec,
-                            donor_vecs,
-                            weights,
-                            drop_rate=float(params.get("drop_rate", 0.2)),
-                            use_ties=(method == "dare_ties"),
-                            density=float(params.get("density", 0.5)),
-                            seed=seed_val,
-                            tensor_key=name,
-                        )
+                        stream = _linear_stream(donor_infos, name, weights, bool(params.get("normalize", True)))
                     else:
-                        raise SpliceLabInputError(f"Unsupported method '{method}'")
+                        stream = _slerp_stream(donor_infos, name, float(params.get("t", 0.5)),
+                                               float(params.get("dot_threshold", 0.9995)))
+                    writer.write_chunks(name, stream, odt)
+                    continue
+                donor_vecs = [read_tensor_values(di.path, name, info=di) for di in donor_infos]
 
-                    writer.write_tensor(name, merged)
+                if spec.dtype not in FLOAT_DTYPES:
+                    writer.write_tensor(name, donor_vecs[0])
+                    continue
+
+                if method == "linear":
+                    merged = merge_linear(donor_vecs, weights, normalize=bool(params.get("normalize", True)))
+                elif method == "slerp":
+                    merged = merge_slerp(
+                        donor_vecs[0],
+                        donor_vecs[1],
+                        t=float(params.get("t", 0.5)),
+                        dot_threshold=float(params.get("dot_threshold", 0.9995)),
+                    )
+                elif method == "task_arithmetic":
+                    assert base_info is not None
+                    base_vec = read_tensor_values(base_info.path, name, info=base_info)
+                    merged = merge_task_arithmetic(base_vec, donor_vecs, weights)
+                else:
+                    raise SpliceLabInputError(f"Unsupported method '{method}'")
+
+                writer.write_tensor(name, merged)
         out_info = writer.close()
         writer = None
     except BaseException:

@@ -5,34 +5,19 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from . import SpliceLabInputError
-from .safetensors_io import (
-    CheckpointInfo,
-    DTYPE_SIZES,
-    FLOAT_DTYPES,
-    count_non_finite,
-    inspect_safetensors,
-    is_embedding_key,
-    read_tensor_values,
-    streamed_l2_norm,
-    streamed_non_finite,
-    streamed_rms,
-    tensor_l2_norm,
-    tensor_rms,
-)
+from .safetensors_io import CheckpointInfo, DTYPE_SIZES, FLOAT_DTYPES, inspect_safetensors, is_embedding_key, streamed_l2_norm, streamed_non_finite, streamed_rms
+
+LITE_PRO_METHODS = frozenset({"ties", "dare_linear", "dare_ties", "lora"})
 
 VALID_METHODS = frozenset(
     {
         "linear",
         "slerp",
         "task_arithmetic",
-        "ties",
-        "dare_linear",
-        "dare_ties",
         "passthrough",
-        "lora",
     }
 )
 
@@ -215,123 +200,8 @@ def _is_lora_key(name: str) -> bool:
     )
 
 
-def _extract_lora_pairs(info: CheckpointInfo) -> Tuple[Dict[str, Tuple[Optional[str], Optional[str]]], List[str]]:
-    """Return mapping module -> (lora_A_key, lora_B_key) and list of non-LoRA keys."""
-    pairs: Dict[str, List[Optional[str]]] = {}
-    other: List[str] = []
-    for name in info.tensors:
-        if ".lora_A." in name or name.endswith("lora_A"):
-            mod = name.split(".lora_A")[0]
-            pairs.setdefault(mod, [None, None])[0] = name
-        elif ".lora_B." in name or name.endswith("lora_B"):
-            mod = name.split(".lora_B")[0]
-            pairs.setdefault(mod, [None, None])[1] = name
-        else:
-            other.append(name)
-    return {m: (ab[0], ab[1]) for m, ab in pairs.items()}, other
 
 
-def _validate_lora_adapters(
-    infos: Sequence[CheckpointInfo],
-    donors_cfg: Sequence[Mapping[str, Any]],
-    findings: List[Finding],
-) -> None:
-    if len(infos) < 2:
-        findings.append(
-            Finding("SL007", "error", "LoRA splicing requires at least 2 donor adapters.")
-        )
-        return
-
-    for idx, dcfg in enumerate(donors_cfg):
-        if "alpha" in dcfg:
-            alpha = dcfg["alpha"]
-            if not _is_finite_number(alpha) or float(alpha) <= 0.0:
-                findings.append(
-                    Finding(
-                        "SL007",
-                        "error",
-                        f"Donor {idx} has invalid LoRA alpha {alpha!r}; must be > 0.",
-                        path=str(dcfg.get("path", "")),
-                    )
-                )
-
-    ref_pairs, _ = _extract_lora_pairs(infos[0])
-    if not ref_pairs:
-        findings.append(
-            Finding(
-                "SL007",
-                "error",
-                f"Donor 0 ('{infos[0].path}') contains no LoRA lora_A/lora_B tensors.",
-                path=infos[0].path,
-            )
-        )
-        return
-
-    all_pairs: List[Dict[str, Tuple[Optional[str], Optional[str]]]] = []
-    for idx, info in enumerate(infos):
-        pairs, _ = _extract_lora_pairs(info)
-        all_pairs.append(pairs)
-        for mod, (ka, kb) in sorted(pairs.items()):
-            if ka is None or kb is None:
-                findings.append(
-                    Finding(
-                        "SL007",
-                        "error",
-                        f"Incomplete LoRA pair for module '{mod}' in donor {idx}: lora_A={ka}, lora_B={kb}.",
-                        tensor=ka or kb,
-                        path=info.path,
-                    )
-                )
-                continue
-            sa = info.tensors[ka].shape
-            sb = info.tensors[kb].shape
-            if len(sa) != 2 or len(sb) != 2 or sa[0] != sb[1]:
-                findings.append(
-                    Finding(
-                        "SL007",
-                        "error",
-                        f"Inconsistent LoRA A/B rank in donor {idx} for '{mod}': lora_A={list(sa)}, lora_B={list(sb)}.",
-                        tensor=ka,
-                        path=info.path,
-                    )
-                )
-
-    ref_mods = set(ref_pairs.keys())
-    for idx in range(1, len(infos)):
-        cur_pairs = all_pairs[idx]
-        cur_mods = set(cur_pairs.keys())
-        if cur_mods != ref_mods:
-            missing = sorted(ref_mods - cur_mods)
-            extra = sorted(cur_mods - ref_mods)
-            findings.append(
-                Finding(
-                    "SL007",
-                    "error",
-                    f"LoRA target-module mismatch between donor 0 and donor {idx}: missing={missing}, extra={extra}.",
-                    path=infos[idx].path,
-                    details={"missing_modules": missing, "extra_modules": extra},
-                )
-            )
-        for mod in sorted(ref_mods & cur_mods):
-            ra_key, rb_key = ref_pairs[mod]
-            ca_key, cb_key = cur_pairs[mod]
-            if not (ra_key and rb_key and ca_key and cb_key):
-                continue
-            ref_a = infos[0].tensors[ra_key].shape
-            cur_a = infos[idx].tensors[ca_key].shape
-            ref_b = infos[0].tensors[rb_key].shape
-            cur_b = infos[idx].tensors[cb_key].shape
-            if ref_a != cur_a or ref_b != cur_b:
-                findings.append(
-                    Finding(
-                        "SL007",
-                        "error",
-                        f"LoRA rank/shape mismatch on module '{mod}' between donor 0 "
-                        f"(A={list(ref_a)}, B={list(ref_b)}) and donor {idx} (A={list(cur_a)}, B={list(cur_b)}).",
-                        tensor=ca_key,
-                        path=infos[idx].path,
-                    )
-                )
 
 
 def _scan_non_finite_in_checkpoint(info: CheckpointInfo, findings: List[Finding]) -> int:
@@ -368,6 +238,15 @@ def validate_recipe_preflight(
 
     findings: List[Finding] = []
     method = str(recipe.get("method", "")).strip().lower()
+    if method in LITE_PRO_METHODS:
+        findings.append(
+            Finding(
+                "SL008",
+                "error",
+                f"Splice method '{method}' is part of SpliceLab Pro: https://meitzcraft7.gumroad.com/l/sxjmqq",
+            )
+        )
+        return ValidationReport(stage="preflight", method=method, passed=False, findings=findings)
     if method not in VALID_METHODS:
         findings.append(
             Finding(
@@ -597,78 +476,75 @@ def validate_recipe_preflight(
 
     all_infos: List[CheckpointInfo] = ([base_info] if base_info is not None else []) + donor_infos
 
-    if method == "lora":
-        _validate_lora_adapters(donor_infos, donors_cfg, findings)
-    else:
-        ref = all_infos[0]
-        ref_keys = set(ref.tensors.keys())
-        for info in all_infos[1:]:
-            cur_keys = set(info.tensors.keys())
-            if cur_keys != ref_keys:
-                missing = sorted(ref_keys - cur_keys)
-                extra = sorted(cur_keys - ref_keys)
-                findings.append(
-                    Finding(
-                        "SL002",
-                        "error",
-                        f"Tensor key mismatch between '{ref.path}' and '{info.path}': "
-                        f"{len(missing)} missing, {len(extra)} extra.",
-                        tensor=(missing[0] if missing else (extra[0] if extra else None)),
-                        path=info.path,
-                        details={
-                            "missing_sample": missing[:5],
-                            "extra_sample": extra[:5],
-                            "ref_layers": len(ref.layer_indices),
-                            "cur_layers": len(info.layer_indices),
-                        },
-                    )
+    ref = all_infos[0]
+    ref_keys = set(ref.tensors.keys())
+    for info in all_infos[1:]:
+        cur_keys = set(info.tensors.keys())
+        if cur_keys != ref_keys:
+            missing = sorted(ref_keys - cur_keys)
+            extra = sorted(cur_keys - ref_keys)
+            findings.append(
+                Finding(
+                    "SL002",
+                    "error",
+                    f"Tensor key mismatch between '{ref.path}' and '{info.path}': "
+                    f"{len(missing)} missing, {len(extra)} extra.",
+                    tensor=(missing[0] if missing else (extra[0] if extra else None)),
+                    path=info.path,
+                    details={
+                        "missing_sample": missing[:5],
+                        "extra_sample": extra[:5],
+                        "ref_layers": len(ref.layer_indices),
+                        "cur_layers": len(info.layer_indices),
+                    },
                 )
+            )
 
-            for name in sorted(ref_keys & cur_keys):
-                r_spec = ref.tensors[name]
-                c_spec = info.tensors[name]
-                if r_spec.shape != c_spec.shape:
-                    if is_embedding_key(name):
-                        findings.append(
-                            Finding(
-                                "SL003",
-                                "error",
-                                f"Embedding/vocab shape mismatch on '{name}': {list(r_spec.shape)} vs {list(c_spec.shape)}.",
-                                tensor=name,
-                                path=info.path,
-                            )
-                        )
-                    elif _is_lora_key(name):
-                        findings.append(
-                            Finding(
-                                "SL007",
-                                "error",
-                                f"LoRA shape/rank mismatch on '{name}': {list(r_spec.shape)} vs {list(c_spec.shape)}.",
-                                tensor=name,
-                                path=info.path,
-                            )
-                        )
-                    else:
-                        findings.append(
-                            Finding(
-                                "SL001",
-                                "error",
-                                f"Tensor shape mismatch on '{name}': {list(r_spec.shape)} vs {list(c_spec.shape)}.",
-                                tensor=name,
-                                path=info.path,
-                            )
-                        )
-
-                if r_spec.dtype != c_spec.dtype and not allow_dtype_cast:
+        for name in sorted(ref_keys & cur_keys):
+            r_spec = ref.tensors[name]
+            c_spec = info.tensors[name]
+            if r_spec.shape != c_spec.shape:
+                if is_embedding_key(name):
                     findings.append(
                         Finding(
-                            "SL004",
+                            "SL003",
                             "error",
-                            f"Dtype mismatch on '{name}': {r_spec.dtype} vs {c_spec.dtype} (set allow_dtype_cast=true to cast).",
+                            f"Embedding/vocab shape mismatch on '{name}': {list(r_spec.shape)} vs {list(c_spec.shape)}.",
                             tensor=name,
                             path=info.path,
                         )
                     )
+                elif _is_lora_key(name):
+                    findings.append(
+                        Finding(
+                            "SL007",
+                            "error",
+                            f"LoRA shape/rank mismatch on '{name}': {list(r_spec.shape)} vs {list(c_spec.shape)}.",
+                            tensor=name,
+                            path=info.path,
+                        )
+                    )
+                else:
+                    findings.append(
+                        Finding(
+                            "SL001",
+                            "error",
+                            f"Tensor shape mismatch on '{name}': {list(r_spec.shape)} vs {list(c_spec.shape)}.",
+                            tensor=name,
+                            path=info.path,
+                        )
+                    )
+
+            if r_spec.dtype != c_spec.dtype and not allow_dtype_cast:
+                findings.append(
+                    Finding(
+                        "SL004",
+                        "error",
+                        f"Dtype mismatch on '{name}': {r_spec.dtype} vs {c_spec.dtype} (set allow_dtype_cast=true to cast).",
+                        tensor=name,
+                        path=info.path,
+                    )
+                )
 
     for info in all_infos:
         for name, spec in info.tensors.items():

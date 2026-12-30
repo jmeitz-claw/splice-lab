@@ -1,10 +1,24 @@
 # SpliceLab (splice-lab)
 
-**SpliceLab combines AI model files, layers, or LoRA adapters on your computer and checks that the pieces are compatible before and after merging.**
+**SpliceLab combines AI model files or layers on your computer and checks that the pieces are compatible before and after merging.**
 
-The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/sxjmqq)** for a pay-what-you-want price starting at $9 (suggested $19), one-time.
+**SpliceLab Lite** is the free edition, available here and on PyPI under the MIT License. **[SpliceLab Pro](https://meitzcraft7.gumroad.com/l/sxjmqq)** adds TIES, DARE and LoRA merging, `verify`, the optimization loop, the MCP server, and CI reports (PR Markdown, SARIF, step summaries). SpliceLab Pro is pay-what-you-want, starting at $9 (suggested $19), one-time.
 
 Python 3.9 or newer. Uses only the Python standard library.
+
+## Lite and Pro
+
+| Feature | Lite (free, this repository) | Pro ([Gumroad](https://meitzcraft7.gumroad.com/l/sxjmqq)) |
+| --- | --- | --- |
+| `inspect` for single, sharded and directory checkpoints | Yes | Yes |
+| `validate` and `splice` with `linear`, `slerp`, `task_arithmetic`, `passthrough` | Yes | Yes |
+| Pre-flight and post-flight critic, dry-run, `--memory-budget-mb`, receipts | Yes | Yes |
+| `--json`, `--out-json`, `export-recipe` (mergekit YAML, Ollama Modelfile), `init`, `demo` | Yes | Yes |
+| `ties`, `dare_linear`, `dare_ties` and `lora` merging | Pro | Yes |
+| `verify`: re-derive a merge and check the output matches the recipe | Pro | Yes |
+| `optimize`: 4-agent Pareto optimization loop | Pro | Yes |
+| MCP server (`splice-lab mcp`, `splice-lab-mcp`) | Pro | Yes |
+| PR-comment Markdown, SARIF 2.1.0, GitHub step summary, CI template | Pro | Yes |
 
 ## Quick start
 
@@ -17,7 +31,7 @@ splice-lab demo
 
 Creates small sample model files, merges them, compares merge recipes, and previews a mergekit export.
 
-![SpliceLab terminal demo](https://raw.githubusercontent.com/jmeitz-claw/splice-lab/main/assets/splice-lab-terminal-demo.gif)
+![SpliceLab terminal demo](assets/splice-lab-terminal-demo.gif)
 
 ## Install from GitHub
 
@@ -33,16 +47,16 @@ You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 
-Inspected public Hugging Face tiny-random Llama and GPT-2 checkpoints in under 0.31 ms on average. All 9 clean benchmark merges passed validation. On 24 labeled compatibility cases, including 18 planted failures, all 24 matched the expected result. Compatibility checks do not establish how well a merged model performs on real tasks. See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/splice-lab/blob/main/BENCHMARK_OSS.md).
+Inspected public Hugging Face tiny-random Llama and GPT-2 checkpoints in under 0.31 ms on average. All 9 clean benchmark merges passed validation. On 24 labeled compatibility cases, including 18 planted failures, all 24 matched the expected result. Compatibility checks do not establish how well a merged model performs on real tasks. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
 
 ## Why SpliceLab?
 
 - **Zero dependencies (pure Python 3.9+ stdlib):** Inspect `.safetensors` headers without loading the weights and run small/medium splices without PyTorch or NumPy.
 - **Exact binary `.safetensors` I/O:** Supports `F32`, `F16`, `BF16` (exact IEEE-754 round-to-nearest-even bit conversion), `I32`, `I64`, and `U8` with strict header/offset validation (exits `2` on truncated, overlapping, out-of-bounds, misaligned, or malformed files).
-- **Pre-flight & Post-flight Compatibility Critic (`SL001`–`SL008`):** Catches shape mismatches, missing keys, vocab drift, dtype truncation, `NaN`/`Inf`, L2 norm blowups/collapses, LoRA rank/module mismatches, and recipe/path-traversal escapes before burning compute.
-- **7 Splicing Algorithms:** `linear`, `slerp` (with collinear zero-NaN fallback), `task_arithmetic`, `ties`, `dare_linear`, `dare_ties` (deterministic per-tensor seeding), `passthrough` (Frankenmerge layer remapping), and `lora` adapter merging with alpha/rank scaling.
-- **4-Agent Autonomous Optimization Loop:** Proposer → Tensor Critic → Splice Evaluator (built-in probe or external `--eval-cmd`) → Pareto Prioritizer, with recipe SHA-256 deduplication, cooldown, and budget caps.
-- **Ready for CI & Coding Agents:** Exports `mergekit` YAML, starter Ollama `Modelfile`, idempotent PR comment Markdown (`<!-- splice-lab-gate -->`), valid SARIF 2.1.0, fork-safe GitHub Actions workflow, and a 6-tool stdio MCP server (`splice-lab-mcp`).
+- **Pre-flight & Post-flight Compatibility Critic (`SL001`–`SL008`):** Catches shape mismatches, missing keys, vocab drift, dtype truncation, `NaN`/`Inf`, L2 norm blowups/collapses, and recipe/path-traversal escapes before burning compute.
+- **4 Splicing Algorithms in Lite:** `linear`, `slerp` (with collinear zero-NaN fallback), `task_arithmetic`, and `passthrough` (Frankenmerge layer remapping). `ties`, `dare_linear`, `dare_ties` and `lora` are part of SpliceLab Pro; a recipe using them fails pre-flight with a note and the Pro link.
+- **Ready for scripts:** `--json` output, `--out-json` report files, and exit codes.
+- **Pro adds:** the 4-agent optimization loop, `verify`, PR comment Markdown, SARIF 2.1.0, step summaries, the GitHub Actions template, and the stdio MCP server.
 
 ## Merge your own models
 
@@ -50,8 +64,8 @@ Inspected public Hugging Face tiny-random Llama and GPT-2 checkpoints in under 0
 # Fast header-only inspection of any .safetensors checkpoint
 splice-lab inspect model.safetensors
 
-# Pre-flight validate a splice recipe (emits JSON, PR Markdown, SARIF 2.1.0)
-splice-lab validate splice-recipe.json --out-sarif splice-lab.sarif --out-md comment.md
+# Pre-flight validate a splice recipe (terminal summary, --json, or --out-json report)
+splice-lab validate splice-recipe.json --out-json report.json
 
 # Execute a splice and verify post-flight norms & finiteness
 splice-lab splice splice-recipe.json --output spliced.safetensors
@@ -59,44 +73,35 @@ splice-lab splice splice-recipe.json --output spliced.safetensors
 # Dry-run: pre-flight + peak-RAM / output-size estimate, writes nothing
 splice-lab splice splice-recipe.json --dry-run --json
 
-# Refuse to write if the estimated peak RAM exceeds a budget; override the DARE seed
-splice-lab splice splice-recipe.json --memory-budget-mb 4096 --seed 123
+# Refuse to write if the estimated peak RAM exceeds a budget
+splice-lab splice splice-recipe.json --memory-budget-mb 4096
 
 # Sharded HuggingFace checkpoints work directly (directory or index file)
 splice-lab inspect ./llama-7b/
 splice-lab inspect ./llama-7b/model.safetensors.index.json
 
-# Run the 4-agent autonomous Pareto optimization loop
-splice-lab optimize --donors donor_a.safetensors donor_b.safetensors --base base.safetensors --max-trials 10 --out-dir ./swarm_out
-
-# Export winning recipe to mergekit YAML or Ollama Modelfile
-splice-lab export-recipe ./swarm_out/best_recipe.json --format mergekit -o mergekit.yml
-splice-lab export-recipe ./swarm_out/best_recipe.json --format ollama --model-name hybrid-coder -o Modelfile
+# Export a recipe to mergekit YAML or Ollama Modelfile
+splice-lab export-recipe splice-recipe.json --format mergekit -o mergekit.yml
+splice-lab export-recipe splice-recipe.json --format ollama --model-name hybrid-coder -o Modelfile
 ```
 
 Replace the example filenames with your own checkpoint and recipe files.
 
 
-To install from the Gumroad download instead of a clone, run `pip install wheels/splice_lab-1.0.1-py3-none-any.whl` in the extracted folder.
+To install from the Gumroad download instead of a clone, run `pip install wheels/splice_lab-1.0.0-py3-none-any.whl` in the extracted folder.
 
 ## Sharded Checkpoints, Streaming & Receipts
 
 - **Sharded inputs:** donors, `base_model`, and passthrough slice sources may be a single `.safetensors`, a `model.safetensors.index.json`, or a checkpoint directory. Shards are read header-only for inspection; shard paths that escape the checkpoint directory are rejected.
 - **Streaming execution:** splices are computed and written one tensor at a time, so peak memory scales with the largest tensor, not the full model. Very large single tensors (e.g. huge embedding matrices) are still decoded as Python lists, so check `--dry-run` estimates first.
 - **Receipts:** `splice --json` reports `output_sha256` and `output_weights_sha256` (payload-only, stable across runs and across single-file vs sharded inputs), plus `memory_estimate`.
-- **LoRA:** donor `alpha` may be given in the recipe or is auto-detected from adapter `__metadata__` / `adapter_config.json`; scaling uses `alpha / r` folded into `lora_B`. Note that merging `lora_A` and `lora_B` separately is an approximation of merging the products `B @ A`.
 - **SLERP antipodal pairs** (`cos -> -1`) fall back to linear interpolation, matching mergekit; at `t = 0.5` this cancels to zero.
 - **Ollama:** SpliceLab writes `.safetensors`; convert to GGUF with llama.cpp before `ollama create` (the exported Modelfile spells out the steps).
 
 ## CLI Subcommands & Exit Codes
 
-- `inspect`, `validate`, `splice`, `optimize`, `export-recipe`, `init`, `demo`, `mcp`
+- Lite: `inspect`, `validate`, `splice`, `export-recipe`, `init`, `demo`. Pro only: `verify`, `optimize`, `mcp` (Lite prints a note with the Pro link and exits 2).
 - Exit codes: `0` pass/success, `1` compatibility/quality gate failed (`SL001`–`SL008`), `2` CLI/config/malformed binary input error.
-
-## MCP Server (`splice-lab-mcp`)
-
-Drop `mcp-configs/cursor.mcp.json` or `mcp-configs/claude-code.mcp.json` into your editor to expose 7 tools directly to coding agents:
-`splice_inspect`, `splice_validate`, `splice_execute`, `splice_optimize`, `splice_export_recipe`, `splice_explain_report`.
 
 ## Compatibility & Safety Rules (`SL001`–`SL008`)
 
@@ -111,7 +116,7 @@ Drop `mcp-configs/cursor.mcp.json` or `mcp-configs/claude-code.mcp.json` into yo
 | `SL007` | LoRA rank, alpha, pair, or target-module incompatibility |
 | `SL008` | Invalid recipe parameters, out-of-range layer slices, or path traversal / symlink escape |
 
-See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/splice-lab/blob/main/BENCHMARK_OSS.md) for real-world HuggingFace `.safetensors` benchmark results.
+See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for real-world HuggingFace `.safetensors` benchmark results.
 
 ## Related tools
 
@@ -136,4 +141,4 @@ See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/splice-lab/blob/main/BENCH
 
 ## License
 
-MIT License. You may use, modify, and redistribute SpliceLab under the MIT terms in [LICENSE](https://github.com/jmeitz-claw/splice-lab/blob/main/LICENSE).
+MIT License. You may use, modify, and redistribute SpliceLab under the MIT terms in [LICENSE](LICENSE).

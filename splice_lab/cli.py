@@ -9,15 +9,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import SpliceLabGateError, SpliceLabInputError, __version__
-from .critic import RULE_CATALOG, ValidationReport, validate_recipe_preflight
+from .critic import ValidationReport, validate_recipe_preflight
 from .demo import run_demo
 from .exporters import export_mergekit_yaml, export_ollama_modelfile
-from .mcp_server import run_stdio_server
-from .reports import write_outputs
 from .safetensors_io import inspect_safetensors
 from .splicer import execute_splice
-from .verify import verify_splice
-from .swarm import run_optimization_loop
 
 
 def _load_json_file(path: str) -> Dict[str, Any]:
@@ -67,16 +63,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         scan_values=not args.no_scan_values,
     )
     payload = report.to_dict()
-    write_outputs(
-        payload,
-        [report],
-        out_json=args.out_json,
-        out_md=args.out_md,
-        out_sarif=args.out_sarif,
-        write_step_summary=args.write_step_summary,
-        extra_summary={"Method": report.method, "Stage": "preflight", "Checked Tensors": report.checked_tensors},
-        default_artifact_uri=str(recipe_path),
-    )
+    if args.out_json:
+        _lite_write_json(args.out_json, payload)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -105,22 +93,8 @@ def _cmd_splice(args: argparse.Namespace) -> int:
     reports: List[ValidationReport] = [res.preflight]
     if res.preflight.passed and not res.dry_run:
         reports.append(res.postflight)
-    write_outputs(
-        payload,
-        reports,
-        out_json=args.out_json,
-        out_md=args.out_md,
-        out_sarif=args.out_sarif,
-        write_step_summary=args.write_step_summary,
-        extra_summary={
-            "Method": res.method,
-            "Recipe SHA-256": res.recipe_sha256[:12],
-            "Params": res.total_params,
-            "Max Norm Drift": round(res.max_norm_drift, 4),
-            "Elapsed": f"{res.elapsed_ms:.1f} ms",
-        },
-        default_artifact_uri=str(recipe_path),
-    )
+    if args.out_json:
+        _lite_write_json(args.out_json, payload)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -149,59 +123,6 @@ def _cmd_splice(args: argparse.Namespace) -> int:
     return 0 if res.passed else 1
 
 
-def _cmd_optimize(args: argparse.Namespace) -> int:
-    methods = [m.strip() for m in args.methods.split(",") if m.strip()] if args.methods else None
-    report = run_optimization_loop(
-        args.donors,
-        out_dir=args.out_dir,
-        base_model=args.base,
-        methods=methods,
-        max_trials=args.max_trials,
-        eval_cmd=args.eval_cmd,
-        seed=args.seed,
-        base_dir=args.base_dir,
-        include_probe_invalids=args.include_probe_invalids,
-    )
-    payload = report.to_dict()
-    gate_passed = report.best_trial is not None and report.evaluated_count > 0
-    summary_rep = ValidationReport(
-        stage="optimize",
-        method="multi-agent-swarm",
-        passed=gate_passed,
-        checked_tensors=report.evaluated_count,
-        donor_count=len(args.donors),
-    )
-    write_outputs(
-        payload,
-        [summary_rep],
-        out_json=args.out_json,
-        out_md=args.out_md,
-        out_sarif=args.out_sarif,
-        write_step_summary=args.write_step_summary,
-        title="SpliceLab Multi-Agent Optimization Summary",
-        extra_summary={
-            "Evaluated": report.evaluated_count,
-            "Blocked Pre-flight": report.blocked_preflight,
-            "Pareto Frontier": len(report.pareto_frontier),
-            "Winner": (f"{report.best_trial.method} (q={report.best_trial.quality:.4f})" if report.best_trial else "none"),
-        },
-        default_artifact_uri=report.ledger_path,
-    )
-    if args.json:
-        print(json.dumps(payload, indent=2))
-    else:
-        print(
-            f"Optimization done: evaluated={report.evaluated_count} blocked_preflight={report.blocked_preflight} "
-            f"pareto={len(report.pareto_frontier)} elapsed={report.elapsed_ms:.1f}ms"
-        )
-        if report.best_trial:
-            bt = report.best_trial
-            print(
-                f"  Winner: trial #{bt.trial_id} method={bt.method} quality={bt.quality:.4f} "
-                f"norm_drift={bt.norm_drift:.4f} -> {bt.output_path}"
-            )
-        print(f"  Harvest report: {report.harvest_report_path}")
-    return 0 if gate_passed else 1
 
 
 def _cmd_export_recipe(args: argparse.Namespace) -> int:
@@ -240,11 +161,6 @@ def _cmd_init(args: argparse.Namespace) -> int:
             indent=2,
         )
         + "\n",
-        target / ".cursor" / "mcp.json": json.dumps(
-            {"mcpServers": {"splice-lab": {"command": "splice-lab-mcp", "args": []}}},
-            indent=2,
-        )
-        + "\n",
     }
     written: List[str] = []
     for path, text in files.items():
@@ -265,22 +181,16 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         print(f"SpliceLab Demo Workspace: {res['workspace']}")
         print(f"  Inspected base:  {res['inspected_base']}")
         print(f"  SLERP splice:    {res['slerp_splice']}")
-        print(f"  Swarm optimize:  {res['optimization']}")
         print("  Mergekit YAML preview:")
         for line in res["mergekit_yaml_preview"]:
             print(f"    {line}")
     return 0
 
 
-def _cmd_mcp(_args: argparse.Namespace) -> int:
-    return run_stdio_server()
 
 
 def _add_report_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out-json", help="Write JSON report to path")
-    p.add_argument("--out-md", help="Write idempotent PR comment Markdown to path")
-    p.add_argument("--out-sarif", help="Write SARIF 2.1.0 report to path")
-    p.add_argument("--write-step-summary", action="store_true", help="Append Markdown summary to $GITHUB_STEP_SUMMARY")
     p.add_argument("--json", action="store_true", help="Print structured JSON to stdout")
 
 
@@ -315,27 +225,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_report_flags(p_sp)
     p_sp.set_defaults(func=_cmd_splice)
 
-    p_ver = sub.add_parser("verify", help="Re-derive the merge from its inputs and check the output really matches the recipe")
-    p_ver.add_argument("recipe", help="Path to splice recipe JSON")
-    p_ver.add_argument("--output", "-o", help="Output .safetensors to verify (default: recipe output)")
-    p_ver.add_argument("--base-dir", help="Optional root directory to enforce path/symlink containment")
-    p_ver.add_argument("--rtol", type=float, default=1e-5, help="Relative tolerance (default 1e-5)")
-    p_ver.add_argument("--json", action="store_true", help="Print structured JSON to stdout")
-    p_ver.set_defaults(func=_cmd_verify)
-
-    p_opt = sub.add_parser("optimize", help="Run 4-agent autonomous Pareto splice optimization loop")
-    p_opt.add_argument("--donors", nargs="+", required=True, help="Two or more donor .safetensors checkpoints")
-    p_opt.add_argument("--base", help="Optional base .safetensors checkpoint for Task Arithmetic / TIES / DARE")
-    p_opt.add_argument("--methods", help="Comma-separated methods (e.g. slerp,linear,ties,dare_ties)")
-    p_opt.add_argument("--max-trials", type=int, default=8, help="Maximum trial budget (default: 8)")
-    p_opt.add_argument("--out-dir", default="splice-lab-opt", help="Output directory for ledger & artifacts")
-    p_opt.add_argument("--eval-cmd", help="External eval CLI command using {model_path} returning JSON metrics")
-    p_opt.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
-    p_opt.add_argument("--base-dir", help="Optional root directory to enforce path/symlink containment")
-    p_opt.add_argument("--include-probe-invalids", action="store_true", help="Include boundary-probe invalid recipes to verify critic blocking")
-    _add_report_flags(p_opt)
-    p_opt.set_defaults(func=_cmd_optimize)
-
     p_exp = sub.add_parser("export-recipe", help="Export recipe to mergekit YAML or Ollama Modelfile")
     p_exp.add_argument("recipe", help="Path to splice recipe JSON")
     p_exp.add_argument("--format", "-f", required=True, choices=["mergekit", "ollama"], help="Export format")
@@ -344,7 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--gguf-path", default="./model.gguf", help="GGUF path for Ollama Modelfile")
     p_exp.set_defaults(func=_cmd_export_recipe)
 
-    p_init = sub.add_parser("init", help="Write starter splice-recipe.json and MCP config")
+    p_init = sub.add_parser("init", help="Write starter splice-recipe.json")
     p_init.add_argument("--dir", default=".", help="Target directory")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing files")
     p_init.set_defaults(func=_cmd_init)
@@ -354,40 +243,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--json", action="store_true", help="Print JSON summary")
     p_demo.set_defaults(func=_cmd_demo)
 
-    p_mcp = sub.add_parser("mcp", help="Launch local stdio MCP server (splice-lab-mcp)")
-    p_mcp.set_defaults(func=_cmd_mcp)
-
     return parser
 
 
 
-def _cmd_verify(args: argparse.Namespace) -> int:
-    rp = Path(args.recipe)
-    try:
-        recipe = json.loads(rp.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"Error: cannot read recipe '{rp}': {exc}", file=sys.stderr)
-        return 2
-    try:
-        res = verify_splice(recipe, args.output, base_dir=args.base_dir, recipe_dir=rp.parent, rtol=args.rtol)
-    except SpliceLabInputError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
-    if args.json:
-        print(json.dumps(res, indent=2, sort_keys=True))
-    else:
-        print(f"Verify [{'PASS' if res['ok'] else 'FAIL'}] method={res['method']} tensors_checked={res['tensors_checked']} "
-              f"mismatches={res['mismatch_count']} parent_copy={res['parent_copy_suspected']} -> {res['output']}")
-        for m in res["mismatches"][:5]:
-            print(f"  - {m}")
-        if res["parent_copy_suspected"]:
-            print(f"  - output is identical to parent(s) {res['identical_to_parent']} although the recipe mixes models")
-        print(f"  manifest_sha256={res['output_tensor_manifest_sha256']}")
-    return 0 if res["ok"] else 1
+
+LITE_PRO_COMMANDS = ("mcp", "verify", "optimize")
+LITE_PRO_OPTIONS = ("--out-md", "--out-sarif", "--write-step-summary")
+LITE_PRO_URL = "https://meitzcraft7.gumroad.com/l/sxjmqq"
+
+
+def _lite_pro_refusal(argv):
+    """Lite: paid commands/options are names only; explain and exit 2."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    hit = None
+    if args and args[0] in LITE_PRO_COMMANDS:
+        hit = "'%s'" % args[0]
+    elif args and args[0] in ("validate", "splice"):
+        for a in args[1:]:
+            if a.split("=", 1)[0] in LITE_PRO_OPTIONS:
+                hit = "%s %s" % (args[0], a.split("=", 1)[0])
+                break
+    if hit is None:
+        return None
+    sys.stderr.write("splice-lab: %s is part of SpliceLab Pro: %s\n" % (hit, LITE_PRO_URL))
+    return 2
+
+
+def _lite_write_json(path: str, payload: Dict[str, Any]) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     try:
+        refusal = _lite_pro_refusal(argv)
+        if refusal is not None:
+            return refusal
         args = parser.parse_args(argv)
         return int(args.func(args))
     except SpliceLabInputError as exc:

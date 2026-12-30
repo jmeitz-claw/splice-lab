@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .exporters import export_mergekit_yaml
 from .safetensors_io import inspect_safetensors, write_safetensors
 from .splicer import execute_splice
-from .swarm import run_optimization_loop
 
 
 def _make_vec(rng: random.Random, n: int, scale: float = 0.2) -> List[float]:
@@ -57,23 +56,10 @@ def create_demo_checkpoints(root: Union[str, Path], seed: int = 42) -> Dict[str,
         write_safetensors(dp, d_tensors, metadata={"role": f"donor_{tag}"})
         donor_paths.append(dp)
 
-    lora_paths = []
-    for idx, tag in enumerate(("lora_a", "lora_b")):
-        lrng = random.Random(seed + 200 + idx)
-        l_tensors = {
-            "model.layers.0.self_attn.q_proj.lora_A.weight": ("F32", (4, 16), _make_vec(lrng, 64, 0.1)),
-            "model.layers.0.self_attn.q_proj.lora_B.weight": ("F32", (16, 4), _make_vec(lrng, 64, 0.1)),
-        }
-        lp = root_p / f"{tag}.safetensors"
-        write_safetensors(lp, l_tensors, metadata={"adapter": tag})
-        lora_paths.append(lp)
-
     return {
         "base": str(base_path),
         "donor_a": str(donor_paths[0]),
         "donor_b": str(donor_paths[1]),
-        "lora_a": str(lora_paths[0]),
-        "lora_b": str(lora_paths[1]),
     }
 
 
@@ -97,18 +83,7 @@ def run_demo(out_dir: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
     }
     slerp_res = execute_splice(slerp_recipe, base_dir=work)
 
-    opt_report = run_optimization_loop(
-        [ckpts["donor_a"], ckpts["donor_b"]],
-        base_model=ckpts["base"],
-        out_dir=work / "swarm_run",
-        methods=["slerp", "ties", "dare_ties"],
-        max_trials=6,
-        seed=42,
-        base_dir=work,
-        include_probe_invalids=True,
-    )
-
-    mk_yaml = export_mergekit_yaml(opt_report.best_trial.recipe) if opt_report.best_trial else ""
+    mk_yaml = export_mergekit_yaml(slerp_recipe)
     return {
         "workspace": str(work),
         "inspected_base": {
@@ -120,13 +95,6 @@ def run_demo(out_dir: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
             "passed": slerp_res.passed,
             "output_path": slerp_res.output_path,
             "max_norm_drift": round(slerp_res.max_norm_drift, 6),
-        },
-        "optimization": {
-            "evaluated_count": opt_report.evaluated_count,
-            "blocked_preflight": opt_report.blocked_preflight,
-            "pareto_count": len(opt_report.pareto_frontier),
-            "best_method": opt_report.best_trial.method if opt_report.best_trial else None,
-            "best_quality": round(opt_report.best_trial.quality, 4) if opt_report.best_trial else None,
         },
         "mergekit_yaml_preview": mk_yaml.splitlines()[:8],
     }

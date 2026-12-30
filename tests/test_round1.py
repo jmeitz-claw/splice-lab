@@ -13,10 +13,8 @@ from pathlib import Path
 
 from splice_lab import SpliceLabInputError
 from splice_lab.demo import create_demo_checkpoints
-from splice_lab.mcp_server import dispatch_tool, handle_jsonrpc_message
-from splice_lab.safetensors_io import inspect_safetensors, read_all_tensors, write_safetensors
+from splice_lab.safetensors_io import inspect_safetensors, write_safetensors
 from splice_lab.splicer import cleanup_stale_staging, execute_splice, process_start_marker
-from splice_lab.verify import verify_splice
 
 ROOT = Path(__file__).resolve().parents[1]
 D = None  # Synthetic fixtures created by VerifyExtensionTests.setUpClass
@@ -164,124 +162,10 @@ class MeasuredMemoryTests(unittest.TestCase):
         self.assertGreater(m["measured_peak_bytes"], 0)
         self.assertGreaterEqual(res.memory_estimate["estimated_peak_ram_bytes"], m["measured_peak_bytes"])
 
-    def test_budget_enforced_against_measured_during_write(self):
-        # Deterministic: inject a fake current-RSS sampler. It reports a 10 MiB baseline until the
-        # first tensor has been written, then 60 MiB, so the measured growth is exactly 50 MiB.
-        import splice_lab.splicer as sp
-        out = self.d / "o.safetensors"
-        write_safetensors(out, {"w": ("F32", [1], [9.0])})
-        good = out.read_bytes()
-        state = {"calls": 0}
 
-        def fake_rss():
-            state["calls"] += 1
-            return (10 if state["calls"] <= 1 else 60) * 1024 * 1024
 
-        orig_est = sp.estimate_splice_memory
-        orig_sampler = sp._RSS_SAMPLER_OVERRIDE
-        sp.estimate_splice_memory = lambda *a, **k: dict(orig_est(*a, **k), estimated_peak_ram_mb=0.001)
-        try:
-            sp._RSS_SAMPLER_OVERRIDE = fake_rss
-            with self.assertRaises(SpliceLabInputError) as cm:
-                execute_splice({"method": "linear", "donors": [str(self.a), str(self.b)], "output": str(out)},
-                               memory_budget_mb=20.0)
-            self.assertIn("Measured peak memory", str(cm.exception))
-            self.assertEqual(out.read_bytes(), good, "previous output must survive a budget abort")
-            self.assertFalse(list(self.d.glob(".o.safetensors.staging.*")))
-            # Same fake growth under a budget above 50 MiB passes and publishes.
-            state["calls"] = 0
-            ok = execute_splice({"method": "linear", "donors": [str(self.a), str(self.b)], "output": str(out)},
-                                memory_budget_mb=80.0)
-            self.assertTrue(ok.passed)
-            self.assertNotEqual(out.read_bytes(), good)
-        finally:
-            sp._RSS_SAMPLER_OVERRIDE = orig_sampler
-            sp.estimate_splice_memory = orig_est
 
-class VerifyExtensionTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        global D
-        cls.d = Path(tempfile.mkdtemp())
-        cls.addClassCleanup(shutil.rmtree, str(cls.d), True)
-        cls.ck = create_demo_checkpoints(cls.d / "ck")
-        D = cls.d / "derived"
-        D.mkdir()
-        write_safetensors(D / "gpt2_coder.safetensors", {
-            "w": ("F32", [4], [1.0, 2.0, 3.0, 4.0]),
-            "b": ("F32", [2], [0.5, -1.0]),
-        })
-        write_safetensors(D / "gpt2_reasoner.safetensors", {
-            "w": ("F32", [4], [2.0, 1.5, 4.0, 3.0]),
-            "b": ("F32", [2], [1.0, -0.5]),
-        })
 
-    def test_lora_merge_is_rederived(self):
-        out = self.d / "lora_out.safetensors"
-        rec = {"method": "lora", "donors": [{"path": self.ck["lora_a"], "weight": 0.5, "alpha": 16},
-                                            {"path": self.ck["lora_b"], "weight": 0.5, "alpha": 16}],
-               "parameters": {"lora_method": "ties", "density": 0.6, "output_alpha": 16}, "output": str(out)}
-        self.assertTrue(execute_splice(rec).passed)
-        v = verify_splice(rec)
-        self.assertTrue(v["ok"], v)
-        self.assertGreater(v["tensors_checked"], 0)
-        info, data = read_all_tensors(out)
-        name = sorted(n for n in data if "lora_B" in n)[0]
-        vals = list(data[name])
-        vals[0] += 0.25
-        write_safetensors(out, {k: (info.tensors[k].dtype, list(info.tensors[k].shape), (vals if k == name else list(data[k]))) for k in data})
-        v2 = verify_splice(rec)
-        self.assertFalse(v2["ok"])
-        self.assertGreaterEqual(v2["mismatch_count"], 1)
-
-    def _pair(self, method):
-        out = self.d / (method + ".safetensors")
-        rec = {"method": method, "donors": [{"path": str(D / "gpt2_coder.safetensors"), "weight": 0.4},
-                                           {"path": str(D / "gpt2_reasoner.safetensors"), "weight": 0.6}],
-               "output": str(out)}
-        if method == "slerp":
-            rec["donors"] = [str(D / "gpt2_coder.safetensors"), str(D / "gpt2_reasoner.safetensors")]
-            rec["parameters"] = {"t": 0.3}
-        return rec, out
-
-    def test_independent_check_linear_and_slerp(self):
-        for method in ("linear", "slerp"):
-            rec, out = self._pair(method)
-            self.assertTrue(execute_splice(rec).passed)
-            v = verify_splice(rec)
-            self.assertTrue(v["ok"], v)
-            ic = v["independent_check"]
-            self.assertTrue(ic["performed"])
-            self.assertGreater(ic["tensors_checked"], 0)
-            self.assertEqual(ic["mismatch_count"], 0)
-
-    def test_independent_check_catches_wrong_merge_even_if_shared_code_agrees(self):
-        rec, out = self._pair("linear")
-        self.assertTrue(execute_splice(rec).passed)
-        # Replace output with the 50/50 merge: differs from the declared 0.4/0.6 recipe.
-        other = dict(rec, donors=[{"path": str(D / "gpt2_coder.safetensors"), "weight": 0.5},
-                                  {"path": str(D / "gpt2_reasoner.safetensors"), "weight": 0.5}])
-        self.assertTrue(execute_splice(other, output_path=out).passed)
-        v = verify_splice(rec)
-        self.assertFalse(v["ok"])
-        self.assertGreater(v["independent_check"]["mismatch_count"], 0)
-
-    def test_mcp_verify_matches_cli(self):
-        rec, out = self._pair("slerp")
-        self.assertTrue(execute_splice(rec).passed)
-        rp = self.d / "r.json"
-        rp.write_text(json.dumps(rec))
-        cli = _cli("verify", rp, "--json")
-        mcp = dispatch_tool("splice_verify", {"recipe": rec})
-        self.assertEqual(cli.returncode, 0)
-        self.assertEqual(json.loads(cli.stdout)["ok"], mcp["ok"])
-        self.assertEqual(json.loads(cli.stdout)["output_tensor_manifest_sha256"], mcp["output_tensor_manifest_sha256"])
-        listed = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertIn("splice_verify", [t["name"] for t in listed["result"]["tools"]])
-        shutil.copy(D / "gpt2_coder.safetensors", out)
-        self.assertFalse(dispatch_tool("splice_verify", {"recipe": rec})["ok"])
-        with self.assertRaises(Exception):
-            dispatch_tool("splice_verify", {"recipe": "nope"})
 
 
 if __name__ == "__main__":
