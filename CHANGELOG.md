@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 - robustness round 1 (unreleased)
+## 1.0.1 - robustness round 1 (released 2026-12-30)
 
 - Stale staging cleanup: staging files carry the writer pid plus a process start-time marker; leftovers from killed writers are removed, live writers are never touched.
 - Safetensors contiguity (SL009): holes between tensors and trailing bytes after the last tensor are rejected; zero-size tensors remain valid.
