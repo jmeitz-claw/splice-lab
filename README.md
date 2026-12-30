@@ -2,7 +2,7 @@
 
 **SpliceLab combines AI model files, layers, or LoRA adapters on your computer and checks that the pieces are compatible before and after merging.**
 
-The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/sxjmqq)** for $49, one-time.
+The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/sxjmqq)** for a pay-what-you-want price starting at $9 (suggested $19), one-time.
 
 Python 3.9 or newer. Uses only the Python standard library.
 
