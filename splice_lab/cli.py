@@ -16,6 +16,7 @@ from .mcp_server import run_stdio_server
 from .reports import write_outputs
 from .safetensors_io import inspect_safetensors
 from .splicer import execute_splice
+from .verify import verify_splice
 from .swarm import run_optimization_loop
 
 
@@ -314,6 +315,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_report_flags(p_sp)
     p_sp.set_defaults(func=_cmd_splice)
 
+    p_ver = sub.add_parser("verify", help="Re-derive the merge from its inputs and check the output really matches the recipe")
+    p_ver.add_argument("recipe", help="Path to splice recipe JSON")
+    p_ver.add_argument("--output", "-o", help="Output .safetensors to verify (default: recipe output)")
+    p_ver.add_argument("--base-dir", help="Optional root directory to enforce path/symlink containment")
+    p_ver.add_argument("--rtol", type=float, default=1e-5, help="Relative tolerance (default 1e-5)")
+    p_ver.add_argument("--json", action="store_true", help="Print structured JSON to stdout")
+    p_ver.set_defaults(func=_cmd_verify)
+
     p_opt = sub.add_parser("optimize", help="Run 4-agent autonomous Pareto splice optimization loop")
     p_opt.add_argument("--donors", nargs="+", required=True, help="Two or more donor .safetensors checkpoints")
     p_opt.add_argument("--base", help="Optional base .safetensors checkpoint for Task Arithmetic / TIES / DARE")
@@ -351,6 +360,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    rp = Path(args.recipe)
+    try:
+        recipe = json.loads(rp.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"Error: cannot read recipe '{rp}': {exc}", file=sys.stderr)
+        return 2
+    try:
+        res = verify_splice(recipe, args.output, base_dir=args.base_dir, recipe_dir=rp.parent, rtol=args.rtol)
+    except SpliceLabInputError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    else:
+        print(f"Verify [{'PASS' if res['ok'] else 'FAIL'}] method={res['method']} tensors_checked={res['tensors_checked']} "
+              f"mismatches={res['mismatch_count']} parent_copy={res['parent_copy_suspected']} -> {res['output']}")
+        for m in res["mismatches"][:5]:
+            print(f"  - {m}")
+        if res["parent_copy_suspected"]:
+            print(f"  - output is identical to parent(s) {res['identical_to_parent']} although the recipe mixes models")
+        print(f"  manifest_sha256={res['output_tensor_manifest_sha256']}")
+    return 0 if res["ok"] else 1
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     try:
@@ -371,3 +405,4 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

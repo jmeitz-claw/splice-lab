@@ -60,6 +60,20 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "splice_verify",
+        "description": "Re-derive a splice output from its recipe and inputs and check the stored bytes match (same result as the 'splice-lab verify' CLI). Also runs an independent plain-Python recomputation for linear and slerp.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "recipe": {"type": "object", "description": "The splice recipe used to produce the output."},
+                "output_path": {"type": "string", "description": "Output .safetensors to verify (default: recipe output)."},
+                "base_dir": {"type": "string"},
+                "rtol": {"type": "number", "description": "Relative tolerance (default 1e-5)."},
+            },
+            "required": ["recipe"],
+        },
+    },
+    {
         "name": "splice_optimize",
         "description": "Run 4-agent autonomous Pareto splice optimization loop (Proposer -> Critic -> Evaluator -> Pareto).",
         "inputSchema": {
@@ -181,6 +195,21 @@ def dispatch_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             memory_budget_mb=budget,
             seed=seed,
         ).to_dict()
+
+    if name == "splice_verify":
+        recipe = arguments.get("recipe")
+        if not isinstance(recipe, dict):
+            raise SpliceLabInputError("splice_verify requires object 'recipe'.")
+        rtol = arguments.get("rtol", 1e-5)
+        if isinstance(rtol, bool) or not isinstance(rtol, (int, float)) or not rtol > 0:
+            raise SpliceLabInputError("splice_verify 'rtol' must be a positive number.")
+        from .verify import verify_splice
+        return verify_splice(
+            recipe,
+            arguments.get("output_path"),
+            base_dir=arguments.get("base_dir"),
+            rtol=float(rtol),
+        )
 
     if name == "splice_optimize":
         donors = arguments.get("donors")

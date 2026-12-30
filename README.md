@@ -17,7 +17,7 @@ splice-lab demo
 
 Creates small sample model files, merges them, compares merge recipes, and previews a mergekit export.
 
-![SpliceLab terminal demo](assets/splice-lab-terminal-demo.gif)
+![SpliceLab terminal demo](https://raw.githubusercontent.com/jmeitz-claw/splice-lab/main/assets/splice-lab-terminal-demo.gif)
 
 ## Install from GitHub
 
@@ -33,7 +33,7 @@ You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 
-Inspected public Hugging Face tiny-random Llama and GPT-2 checkpoints in under 0.31 ms on average. All 9 clean benchmark merges passed validation. On 24 labeled compatibility cases, including 18 planted failures, all 24 matched the expected result. Compatibility checks do not establish how well a merged model performs on real tasks. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
+Inspected public Hugging Face tiny-random Llama and GPT-2 checkpoints in under 0.31 ms on average. All 9 clean benchmark merges passed validation. On 24 labeled compatibility cases, including 18 planted failures, all 24 matched the expected result. Compatibility checks do not establish how well a merged model performs on real tasks. See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/splice-lab/blob/main/BENCHMARK_OSS.md).
 
 ## Why SpliceLab?
 
@@ -95,7 +95,7 @@ To install from the Gumroad download instead of a clone, run `pip install wheels
 
 ## MCP Server (`splice-lab-mcp`)
 
-Drop `mcp-configs/cursor.mcp.json` or `mcp-configs/claude-code.mcp.json` into your editor to expose 6 tools directly to coding agents:
+Drop `mcp-configs/cursor.mcp.json` or `mcp-configs/claude-code.mcp.json` into your editor to expose 7 tools directly to coding agents:
 `splice_inspect`, `splice_validate`, `splice_execute`, `splice_optimize`, `splice_export_recipe`, `splice_explain_report`.
 
 ## Compatibility & Safety Rules (`SL001`–`SL008`)
@@ -111,7 +111,7 @@ Drop `mcp-configs/cursor.mcp.json` or `mcp-configs/claude-code.mcp.json` into yo
 | `SL007` | LoRA rank, alpha, pair, or target-module incompatibility |
 | `SL008` | Invalid recipe parameters, out-of-range layer slices, or path traversal / symlink escape |
 
-See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for real-world HuggingFace `.safetensors` benchmark results.
+See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/splice-lab/blob/main/BENCHMARK_OSS.md) for real-world HuggingFace `.safetensors` benchmark results.
 
 ## Related tools
 
@@ -136,4 +136,4 @@ See [BENCHMARK_OSS.md](BENCHMARK_OSS.md) for real-world HuggingFace `.safetensor
 
 ## License
 
-MIT License. You may use, modify, and redistribute SpliceLab under the MIT terms in [LICENSE](LICENSE).
+MIT License. You may use, modify, and redistribute SpliceLab under the MIT terms in [LICENSE](https://github.com/jmeitz-claw/splice-lab/blob/main/LICENSE).

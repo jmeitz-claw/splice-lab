@@ -49,6 +49,38 @@ ALL_SPEC_DTYPE_SIZES: Dict[str, int] = {
 
 FLOAT_DTYPES = frozenset({"F32", "F16", "BF16"})
 
+
+class TensorValues(array.array):
+    """Compact decoded tensor: float64 for float dtypes (exact, since every stored float value is
+    exactly representable as a float64), int64/uint8 for integer dtypes. About 8 bytes per element
+    instead of ~40 for a list of boxed Python numbers. Compares equal to a plain list so existing
+    callers and tests that compare against lists keep working."""
+
+    def __eq__(self, other):  # type: ignore[override]
+        if isinstance(other, (list, tuple)):
+            return list(self) == list(other)
+        return array.array.__eq__(self, other)
+
+    def __ne__(self, other):  # type: ignore[override]
+        eq = self.__eq__(other)
+        return eq if eq is NotImplemented else not eq
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __getitem__(self, idx):  # type: ignore[override]
+        got = array.array.__getitem__(self, idx)
+        if isinstance(idx, slice):
+            return TensorValues(self.typecode, got)
+        return got
+
+
+def _le_array(code: str, raw: bytes) -> "array.array":
+    a = array.array(code)
+    a.frombytes(raw)
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a
+
 _LAYER_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"^(model\.layers)\.(\d+)\."),
     re.compile(r"^(transformer\.h)\.(\d+)\."),
@@ -184,6 +216,22 @@ def detect_lora_info(tensors: Mapping[str, TensorSpec]) -> Tuple[bool, Dict[str,
     return (len(ranks) > 0), ranks
 
 
+def _reject_duplicate_keys(path_str: str, kind: str = "safetensors header"):
+    """json object_pairs_hook that refuses duplicate keys.
+
+    ``json.loads`` silently keeps the last duplicate, so a hostile header could declare a
+    tensor twice (e.g. with two different shapes) and only the last entry would be checked.
+    """
+    def hook(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise SpliceLabInputError(f"Duplicate key '{k}' in {kind} of '{path_str}'")
+            obj[k] = v
+        return obj
+    return hook
+
+
 def _parse_header_from_fp(fp: BinaryIO, file_size: int, path_str: str) -> CheckpointInfo:
     if file_size < 8:
         raise SpliceLabInputError(
@@ -215,7 +263,7 @@ def _parse_header_from_fp(fp: BinaryIO, file_size: int, path_str: str) -> Checkp
         raise SpliceLabInputError(f"Invalid UTF-8 in safetensors header of '{path_str}': {exc}") from exc
 
     try:
-        header_obj = json.loads(header_text)
+        header_obj = json.loads(header_text, object_pairs_hook=_reject_duplicate_keys(path_str))
     except json.JSONDecodeError as exc:
         raise SpliceLabInputError(f"Malformed JSON in safetensors header of '{path_str}': {exc}") from exc
 
@@ -300,8 +348,19 @@ def _parse_header_from_fp(fp: BinaryIO, file_size: int, path_str: str) -> Checkp
                 f"Overlapping data_offsets in '{path_str}': tensor '{key}' starts at {start} "
                 f"before tensor '{prev_key}' ends at {prev_end}"
             )
+        if start > prev_end:
+            raise SpliceLabInputError(
+                f"[SL009] Non-contiguous data_offsets in '{path_str}': {start - prev_end}-byte hole before tensor "
+                f"'{key}' (starts at {start}, previous tensor '{prev_key}' ends at {prev_end}); the safetensors "
+                f"spec requires tensors to be stored back to back"
+            )
         prev_end = end
         prev_key = key
+    if prev_end != payload_size:
+        raise SpliceLabInputError(
+            f"[SL009] Non-contiguous data_offsets in '{path_str}': {payload_size - prev_end} trailing byte(s) after "
+            f"the last tensor (tensors end at {prev_end}, data section is {payload_size} bytes)"
+        )
 
     layer_prefix, layer_indices = detect_layer_info(tensors.keys())
     embedding_keys = sorted(k for k in tensors.keys() if is_embedding_key(k))
@@ -356,7 +415,7 @@ def _inspect_sharded(root: Path, index_path: Optional[Path], shard_paths: Option
     weight_map: Optional[Dict[str, str]] = None
     if index_path is not None:
         try:
-            idx_obj = json.loads(index_path.read_text(encoding="utf-8"))
+            idx_obj = json.loads(index_path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys(str(index_path), kind="sharded index"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise SpliceLabInputError(f"Malformed sharded index '{index_path}': {exc}") from exc
         if not isinstance(idx_obj, dict) or not isinstance(idx_obj.get("weight_map"), dict):
@@ -500,9 +559,7 @@ def bf16_bytes_to_floats(raw: bytes) -> List[float]:
     if sys.byteorder != "little":
         h_arr.byteswap()
     i_arr = array.array("I", (v << 16 for v in h_arr))
-    if sys.byteorder != "little":
-        i_arr.byteswap()
-    return list(struct.unpack(f"<{n}f", i_arr.tobytes()))
+    return TensorValues("f", _le_array("f", i_arr.tobytes()))
 
 
 def floats_to_bf16_bytes(values: Sequence[float]) -> bytes:
@@ -510,9 +567,9 @@ def floats_to_bf16_bytes(values: Sequence[float]) -> bytes:
     n = len(values)
     if n == 0:
         return b""
-    f_bytes = struct.pack(f"<{n}f", *values)
+    f_arr = _to_f32_array(values)
     i_arr = array.array("I")
-    i_arr.frombytes(f_bytes)
+    i_arr.frombytes(f_arr.tobytes())
     if sys.byteorder != "little":
         i_arr.byteswap()
     out = array.array("H")
@@ -528,7 +585,7 @@ def floats_to_bf16_bytes(values: Sequence[float]) -> bytes:
     return out.tobytes()
 
 
-def decode_tensor_bytes(raw: bytes, dtype: str, numel: int) -> List[Union[float, int]]:
+def decode_tensor_bytes(raw: bytes, dtype: str, numel: int) -> "TensorValues":
     if dtype not in DTYPE_SIZES:
         raise SpliceLabInputError(f"Dtype '{dtype}' is not supported for tensor decoding")
     expected = numel * DTYPE_SIZES[dtype]
@@ -537,20 +594,48 @@ def decode_tensor_bytes(raw: bytes, dtype: str, numel: int) -> List[Union[float,
             f"Byte length mismatch decoding {dtype}: got {len(raw)}, expected {expected}"
         )
     if numel == 0:
-        return []
+        return TensorValues("f")
     if dtype == "F32":
-        return list(struct.unpack(f"<{numel}f", raw))
+        # Keep float32 storage (4 bytes/element); every value widens exactly to a Python float on access.
+        return TensorValues("f", _le_array("f", raw))
     if dtype == "F16":
-        return list(struct.unpack(f"<{numel}e", raw))
+        # struct has no array typecode for float16; unpack in chunks so the temporary tuple stays small.
+        out = TensorValues("d")
+        step = 65536
+        for off in range(0, numel, step):
+            cnt = min(step, numel - off)
+            out.extend(struct.unpack_from(f"<{cnt}e", raw, off * 2))
+        return TensorValues("f", out)
     if dtype == "BF16":
         return bf16_bytes_to_floats(raw)
     if dtype == "I32":
-        return list(struct.unpack(f"<{numel}i", raw))
+        return TensorValues("q", _le_array("i", raw))
     if dtype == "I64":
-        return list(struct.unpack(f"<{numel}q", raw))
+        return TensorValues("q", _le_array("q", raw))
     if dtype == "U8":
-        return list(raw)
+        return TensorValues("q", array.array("B", raw))
     raise SpliceLabInputError(f"Unsupported dtype '{dtype}'")
+
+
+_F32_MAX = 3.4028234663852886e38
+
+
+def _to_f32_array(values: Sequence[Union[float, int]]) -> "array.array":
+    """float64/Python values -> little-endian float32 array, same rounding and errors as struct.pack('<f')."""
+    try:
+        a = array.array("f", values)
+    except OverflowError:
+        raise
+    except (TypeError, ValueError):
+        a = array.array("f", [float(v) for v in values])
+    # array silently turns out-of-range values into infinities; struct.pack raises OverflowError.
+    for v in values:
+        fv = float(v)
+        if (fv > _F32_MAX or fv < -_F32_MAX) and math.isfinite(fv):
+            raise OverflowError("float too large to pack with f format")
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a
 
 
 def encode_tensor_values(values: Sequence[Union[float, int]], dtype: str) -> bytes:
@@ -560,7 +645,7 @@ def encode_tensor_values(values: Sequence[Union[float, int]], dtype: str) -> byt
     if n == 0:
         return b""
     if dtype == "F32":
-        return struct.pack(f"<{n}f", *(float(v) for v in values))
+        return _to_f32_array(values).tobytes()
     if dtype == "F16":
         safe_vals: List[float] = []
         for v in values:
@@ -571,11 +656,13 @@ def encode_tensor_values(values: Sequence[Union[float, int]], dtype: str) -> byt
                 safe_vals.append(fv)
         return struct.pack(f"<{n}e", *safe_vals)
     if dtype == "BF16":
-        return floats_to_bf16_bytes([float(v) for v in values])
-    if dtype == "I32":
-        return struct.pack(f"<{n}i", *(int(round(v)) for v in values))
-    if dtype == "I64":
-        return struct.pack(f"<{n}q", *(int(round(v)) for v in values))
+        return floats_to_bf16_bytes(values)
+    if dtype in ("I32", "I64"):
+        code = "i" if dtype == "I32" else "q"
+        a = array.array(code, [int(round(v)) for v in values])
+        if sys.byteorder != "little":
+            a.byteswap()
+        return a.tobytes()
     if dtype == "U8":
         return bytes(max(0, min(255, int(round(v)))) for v in values)
     raise SpliceLabInputError(f"Unsupported dtype '{dtype}'")
@@ -734,6 +821,35 @@ class StreamingSafetensorsWriter:
         self._fp.write(raw)
         self._next += 1
 
+    def begin_tensor(self, name: str) -> None:
+        """Start writing one tensor in pieces (chunked streaming)."""
+        if self._next >= len(self.order) or self.order[self._next] != name:
+            raise SpliceLabInputError(
+                f"Streaming writer expected tensor '{self.order[self._next] if self._next < len(self.order) else None}', got '{name}'"
+            )
+        dtype, shape = self.specs[name]
+        self._chunk_expected = _prod(shape) * DTYPE_SIZES[dtype]
+        self._chunk_written = 0
+        self._in_chunks = True
+
+    def write_chunk_bytes(self, raw: bytes) -> None:
+        if not getattr(self, "_in_chunks", False):
+            raise SpliceLabInputError("write_chunk_bytes called outside begin_tensor/end_tensor")
+        if self._chunk_written + len(raw) > self._chunk_expected:
+            raise SpliceLabInputError("Chunked write exceeds planned tensor size")
+        self._fp.write(raw)
+        self._chunk_written += len(raw)
+
+    def end_tensor(self) -> None:
+        if not getattr(self, "_in_chunks", False):
+            raise SpliceLabInputError("end_tensor called without begin_tensor")
+        self._in_chunks = False
+        if self._chunk_written != self._chunk_expected:
+            raise SpliceLabInputError(
+                f"Chunked write size mismatch for tensor '{self.order[self._next]}': {self._chunk_written} != {self._chunk_expected}"
+            )
+        self._next += 1
+
     def close(self) -> CheckpointInfo:
         if self._closed:
             raise SpliceLabInputError("Streaming writer already closed")
@@ -851,3 +967,73 @@ def count_non_finite(values: Sequence[Union[float, int]]) -> Tuple[int, int]:
         elif math.isinf(fv):
             infs += 1
     return nans, infs
+
+
+def tensor_content_hashes(path: Union[str, Path], info: Optional[CheckpointInfo] = None) -> Dict[str, str]:
+    """SHA-256 per tensor over (name, dtype, shape, raw bytes), for single-file and sharded checkpoints.
+
+    Independent of header layout, metadata and shard boundaries, so two checkpoints with the
+    same weights give the same per-tensor hashes and a splice can be reproduced tensor by tensor.
+    """
+    ci = info or inspect_safetensors(path)
+    out: Dict[str, str] = {}
+    for name in sorted(ci.tensors):
+        spec = ci.tensors[name]
+        h = hashlib.sha256()
+        h.update(name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(spec.dtype.encode("ascii"))
+        h.update(b"\0")
+        h.update(json.dumps(list(spec.shape), separators=(",", ":")).encode("ascii"))
+        h.update(b"\0")
+        h.update(read_tensor_raw_located(ci, name))
+        out[name] = h.hexdigest()
+    return out
+
+
+_SCAN_CHUNK_ELEMS = 1 << 15
+
+
+def _iter_value_chunks(ci: "CheckpointInfo", name: str, chunk: int = _SCAN_CHUNK_ELEMS):
+    """Yield decoded chunks of one tensor (compact arrays), reading straight from the file."""
+    spec = ci.tensors[name]
+    file_path, header_size = tensor_location(ci, name)
+    start, end = spec.data_offsets
+    width = DTYPE_SIZES[spec.dtype]
+    with open(file_path, "rb") as fp:
+        fp.seek(8 + header_size + start)
+        remaining = end - start
+        while remaining > 0:
+            want = min(remaining, chunk * width)
+            raw = fp.read(want)
+            if len(raw) != want:
+                raise SpliceLabInputError(f"Short read for tensor '{name}' in '{file_path}'")
+            remaining -= want
+            yield decode_tensor_bytes(raw, spec.dtype, want // width)
+
+
+def _iter_tensor_floats(ci: "CheckpointInfo", name: str):
+    for ch in _iter_value_chunks(ci, name):
+        for v in ch:
+            yield v
+
+
+def streamed_non_finite(ci: "CheckpointInfo", name: str) -> Tuple[int, int]:
+    nans = infs = 0
+    for ch in _iter_value_chunks(ci, name):
+        a, b = count_non_finite(ch)
+        nans += a
+        infs += b
+    return nans, infs
+
+
+def streamed_l2_norm(ci: "CheckpointInfo", name: str) -> float:
+    """tensor_l2_norm computed chunk by chunk; same element order, so the same builtin sum."""
+    return math.sqrt(sum(float(v) * float(v) for v in _iter_tensor_floats(ci, name)))
+
+
+def streamed_rms(ci: "CheckpointInfo", name: str) -> float:
+    n = ci.tensors[name].numel
+    if n == 0:
+        return 0.0
+    return math.sqrt(sum(float(v) * float(v) for v in _iter_tensor_floats(ci, name)) / n)

@@ -16,6 +16,9 @@ from .safetensors_io import (
     inspect_safetensors,
     is_embedding_key,
     read_tensor_values,
+    streamed_l2_norm,
+    streamed_non_finite,
+    streamed_rms,
     tensor_l2_norm,
     tensor_rms,
 )
@@ -337,8 +340,7 @@ def _scan_non_finite_in_checkpoint(info: CheckpointInfo, findings: List[Finding]
         if spec.dtype not in FLOAT_DTYPES:
             continue
         checked += 1
-        vals = read_tensor_values(info.path, name, info=info)
-        nans, infs = count_non_finite(vals)
+        nans, infs = streamed_non_finite(info, name)
         if nans > 0 or infs > 0:
             findings.append(
                 Finding(
@@ -738,8 +740,7 @@ def validate_spliced_postflight(
         if spec.dtype not in FLOAT_DTYPES:
             continue
         checked += 1
-        out_vals = read_tensor_values(out_info.path, name, info=out_info)
-        nans, infs = count_non_finite(out_vals)
+        nans, infs = streamed_non_finite(out_info, name)
         if nans > 0 or infs > 0:
             findings.append(
                 Finding(
@@ -753,14 +754,13 @@ def validate_spliced_postflight(
             )
             continue
 
-        out_norm = tensor_l2_norm(out_vals)
-        out_rms = tensor_rms(out_vals)
+        out_norm = streamed_l2_norm(out_info, name)
+        out_rms = streamed_rms(out_info, name)
 
         donor_norms: List[float] = []
         for dinfo in donor_infos:
             if name in dinfo.tensors and dinfo.tensors[name].shape == spec.shape:
-                dvals = read_tensor_values(dinfo.path, name, info=dinfo)
-                donor_norms.append(tensor_l2_norm(dvals))
+                donor_norms.append(streamed_l2_norm(dinfo, name))
 
         if donor_norms:
             max_dn = max(donor_norms)

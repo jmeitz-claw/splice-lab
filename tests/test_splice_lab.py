@@ -504,7 +504,7 @@ class TestSwarmReportsExportersCLIAndMCP(unittest.TestCase):
             else:
                 os.environ["GITHUB_STEP_SUMMARY"] = old_env
 
-    def test_mcp_dual_framing_header_order_and_all_6_tools(self) -> None:
+    def test_mcp_dual_framing_header_order_and_all_7_tools(self) -> None:
         init_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode("utf-8")
         list_req = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).encode("utf-8")
         framed_in = (
@@ -524,7 +524,7 @@ class TestSwarmReportsExportersCLIAndMCP(unittest.TestCase):
         self.assertEqual(mode2, "content-length")
         assert resp1 and resp2
         self.assertEqual(resp1["result"]["serverInfo"]["version"], __version__)
-        self.assertEqual(len(resp2["result"]["tools"]), 6)
+        self.assertEqual(len(resp2["result"]["tools"]), 7)
 
         nd_in = io.BytesIO(b'{"jsonrpc":"2.0","id":3,"method":"ping"}\n')
         nd_out = io.BytesIO()

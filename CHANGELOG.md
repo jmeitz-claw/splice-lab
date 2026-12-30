@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.1 - robustness round 1 (unreleased)
+
+- Stale staging cleanup: staging files carry the writer pid plus a process start-time marker; leftovers from killed writers are removed, live writers are never touched.
+- Safetensors contiguity (SL009): holes between tensors and trailing bytes after the last tensor are rejected; zero-size tensors remain valid.
+- Measured memory: splice results report measured peak memory for the splice itself (sampled RSS growth over the pre-splice baseline). The estimate carries a 2.5x safety margin, and memory_budget_mb is enforced against the measured value during the streaming write.
+- verify re-derives LoRA merges, adds an independent plain-Python recomputation for linear and slerp, and the MCP server exposes splice_verify (7 tools).
+
+## v1.0.1 — robustness pass 1 (2026-12-30)
+
+- **Duplicate JSON keys rejected:** a safetensors header (or `__metadata__`) or a sharded index `weight_map` that declares the same key twice is now an input error. Previously `json.loads` silently kept the last entry, so a tensor declared twice with different shapes passed inspection and spliced.
+- **Failed splices publish nothing:** the splice is written to a private staging file and moved onto the output path only after the post-flight critic passes. Previously a post-flight failure (e.g. NaN with `--no-scan-values`, or an SL006 norm blowup) left the bad output in place and overwrote a previous good output.
+- **`splice-lab verify`:** re-derives every output tensor from the recipe and its inputs and compares it with the stored bytes; reports per-tensor mismatches and flags an output identical to one parent when the recipe declares a mixture. Also reports whether the recipe hash recorded in the output metadata matches.
+- **Per-tensor content hashes:** `tensor_content_hashes()` returns a SHA-256 per tensor (name, dtype, shape, bytes), independent of header layout, metadata and sharding; `verify --json` includes them plus a manifest hash.
+
 ## v1.0.0 — skeptical ML-engineer audit hardening (2026-12-28)
 
 - **Sharded HuggingFace checkpoints:** `inspect`, `validate`, `splice`, and `optimize` now accept a checkpoint directory (`model.safetensors.index.json` + `model-00001-of-0000N.safetensors`, or a directory holding a single `model.safetensors`) and a `*.safetensors.index.json` path directly. Header-only aggregation across shards; shard names that are absolute, contain `..`, or symlink outside the checkpoint directory are rejected, as are missing shards, tensors missing from shards, and tensors absent from the index. `inspect --json` adds `is_sharded`, `shard_count`, `shard_files`, `index_path`.
